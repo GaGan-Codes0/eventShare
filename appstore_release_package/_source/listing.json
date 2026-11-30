@@ -49,6 +49,20 @@
    "section": "App Information",
    "count": 28
   },
+  "notify_prod": {
+   "label": "App Store Server Notifications · Production Server URL (Version 2)",
+   "text": "[PASTE RevenueCat Apple Server to Server notification URL]",
+   "limit": null,
+   "section": "App Information",
+   "count": 58
+  },
+  "notify_sandbox": {
+   "label": "App Store Server Notifications · Sandbox Server URL (Version 2)",
+   "text": "[PASTE RevenueCat Apple Server to Server notification URL]",
+   "limit": null,
+   "section": "App Information",
+   "count": 58
+  },
   "terms_url": {
    "label": "License Agreement / Terms (in description + optional custom EULA)",
    "text": "https://klickers.app/terms",

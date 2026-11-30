@@ -190,6 +190,17 @@ Paste this into **Review Notes** on every product ({F['iap_review']['count']} ch
 {F['iap_review']['text']}
 ```
 
+## App Store Server Notifications
+
+App Store Connect › App Information › App Store Server Notifications, **Version 2**, same URL in both boxes:
+
+| Field | Value |
+|---|---|
+| Production Server URL | `{F['notify_prod']['text']}` |
+| Sandbox Server URL | `{F['notify_sandbox']['text']}` |
+
+The URL comes from RevenueCat › Apps › Klickers (App Store) › Apple Server to Server notification settings. With it, refunds and consumption requests reach RevenueCat at once. After saving, press **Request a Test Notification** and check RevenueCat shows it received.
+
 ## Sandbox checklist
 
 1. App Store Connect › Users and Access › Sandbox › add a tester with an Indian storefront.

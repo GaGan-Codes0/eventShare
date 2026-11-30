@@ -20,7 +20,12 @@ field('sku', 'SKU', 'KLICKERS-IOS-001', None, 'App Information')
 field('cat1', 'Primary Category', 'Photo & Video', None, 'App Information')
 field('cat2', 'Secondary Category', 'Lifestyle', None, 'App Information')
 field('privacy_url', 'Privacy Policy URL', 'https://klickers.app/privacy', None, 'App Information')
-field('terms_url', 'License Agreement / Terms (in description + optional custom EULA)', 'https://klickers.app/terms', None, 'App Information')
+# App Store Server Notifications go to RevenueCat, which the server already trusts for purchases.
+# RevenueCat › Project › Apps › Klickers (App Store) › "Apple Server to Server notification settings" shows the URL.
+NOTIFY_URL = os.environ.get('ASSN_URL', '[PASTE RevenueCat Apple Server to Server notification URL]')
+field('notify_prod', 'App Store Server Notifications · Production Server URL (Version 2)', NOTIFY_URL, None, 'App Information')
+field('notify_sandbox', 'App Store Server Notifications · Sandbox Server URL (Version 2)', NOTIFY_URL, None, 'App Information')
+field('terms_url','License Agreement / Terms (in description + optional custom EULA)', 'https://klickers.app/terms', None, 'App Information')
 
 # ---------------- Version page ----------------
 field('promo', 'Promotional Text',

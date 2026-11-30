@@ -146,6 +146,17 @@ Paste this into **Review Notes** on every product (488 chars):
 Consumable: one purchase upgrades one event (hosts can buy the same package again for a different event). To find it: sign in with the demo account, open "App Review Wedding" (you are the host) > Overview > Upgrade, or Packages from any lock pill. The store sheet confirms the purchase; the event's limits update at once (guest cap, gallery days, features). Upgrade products charge only the price difference for an event already on a paid package. Restore purchases is on the same screen.
 ```
 
+## App Store Server Notifications
+
+App Store Connect › App Information › App Store Server Notifications, **Version 2**, same URL in both boxes:
+
+| Field | Value |
+|---|---|
+| Production Server URL | `[PASTE RevenueCat Apple Server to Server notification URL]` |
+| Sandbox Server URL | `[PASTE RevenueCat Apple Server to Server notification URL]` |
+
+The URL comes from RevenueCat › Apps › Klickers (App Store) › Apple Server to Server notification settings. With it, refunds and consumption requests reach RevenueCat at once. After saving, press **Request a Test Notification** and check RevenueCat shows it received.
+
 ## Sandbox checklist
 
 1. App Store Connect › Users and Access › Sandbox › add a tester with an Indian storefront.

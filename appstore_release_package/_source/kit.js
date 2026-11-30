@@ -93,11 +93,11 @@
       <div class="hero" style="background-image:${P(o.cover ?? 3)}">
         <div class="hero-grad"></div>
         <div class="hero-txt"><span class="eyebrow" style="color:#fff;opacity:.92;font-size:10px">SATURDAY, 12 DECEMBER 2026</span>
-          <span class="display" style="color:#fff">Tanya <i>&amp;</i> Paul</span>
-          <span class="row" style="gap:5px;color:#fff;opacity:.92">${ic('pin', 13, '#fff')}<span class="cap" style="color:#fff">The Lake Palace, Udaipur</span></span></div>
+          <span class="display" style="color:#fff">Asha <i>&amp;</i> Dev</span>
+          <span class="row" style="gap:5px;color:#fff;opacity:.92">${ic('pin', 13, '#fff')}<span class="cap" style="color:#fff">The Lakeside Lawns, Udaipur</span></span></div>
         <span class="glass">${ic('star', 10, '#273C32', 2, '#273C32')}${ic('star', 10, '#273C32', 2, '#273C32')}</span>
       </div>
-      <div class="cap" style="color:${T.muted};padding:0 4px;font-size:14px">“Thank you for being here. Shoot everything.” — Tanya &amp; Paul</div>
+      <div class="cap" style="color:${T.muted};padding:0 4px;font-size:14px">“Thank you for being here. Shoot everything.” — Asha &amp; Dev</div>
       <div class="card" style="padding:16px;gap:12px;border-radius:20px">
         <div class="row" style="justify-content:space-between;align-items:flex-end">
           <div style="display:flex;flex-direction:column;gap:6px"><span class="eyebrow" style="color:${T.primary}">Your roll</span>
@@ -171,17 +171,17 @@
       <div style="display:flex;flex-direction:column;gap:10px"><span class="eyebrow">Name font</span>
         <div class="row" style="gap:8px;flex-wrap:wrap">${fonts.map(([n, f], k) => `<span class="fchip ${k === 2 ? 'on' : ''}" style="font-family:${f}">${n}</span>`).join('')}</div></div>
       <div style="display:flex;flex-direction:column;gap:10px"><span class="eyebrow">Photo frame</span>
-        <div class="polaroid"><div class="pimg" style="background-image:${P(3)}"></div><div class="pcap"><span style="font:400 22px 'Pinyon Script';color:#A3455A">Tanya &amp; Paul</span><span class="mono" style="font-size:10px;color:#8A7376">12 · 12 · 2026</span></div></div></div>
+        <div class="polaroid"><div class="pimg" style="background-image:${P(3)}"></div><div class="pcap"><span style="font:400 22px 'Pinyon Script';color:#A3455A">Asha &amp; Dev</span><span class="mono" style="font-size:10px;color:#8A7376">12 · 12 · 2026</span></div></div></div>
       <div class="row" style="justify-content:space-between;padding:14px 0;border-top:1px solid ${T.line}"><span class="bs">Stamp every photo</span><span class="toggle on"><i></i></span></div>
     </div>
     ${tabBar(HOST_TABS, 'design')}${homeInd(false)}`;
   };
 
   S.overview = () => `${statusBar(false)}
-    ${eventHeader('Overview', avatar('T', 32))}
+    ${eventHeader('Overview', avatar('A', 32))}
     <div class="scroll" style="padding:6px 16px 0;gap:14px">
       <div class="hero" style="height:150px;background-image:${P(0)}"><div class="hero-grad"></div>
-        <div class="hero-txt"><span class="pill-live"><i></i>Live · uploads open</span><span class="display" style="color:#fff;font-size:30px;line-height:32px">Tanya <i>&amp;</i> Paul</span></div></div>
+        <div class="hero-txt"><span class="pill-live"><i></i>Live · uploads open</span><span class="display" style="color:#fff;font-size:30px;line-height:32px">Asha <i>&amp;</i> Dev</span></div></div>
       <div class="grid2">
         <div class="stat"><span class="cap">Guests in</span><span class="num">142<small>/200</small></span></div>
         <div class="stat"><span class="cap">Photos</span><span class="num">2,318</span></div>
@@ -204,9 +204,9 @@
         <div class="row" style="gap:10px"><div class="btn sec" style="flex:1;height:42px">Reject</div><div class="btn" style="flex:1.6;height:42px">Allow Riya 18 more shots</div></div>
       </div>
       <span class="eyebrow">Designated photographers · 2 of 2</span>
-      ${[['A', 'Arjun Mehta', 'Shares 3,000 uploads, with a badge on every shot'], ['S', 'Sara Khan', 'Joined 12 Dec']].map(([a, n, c]) => `<div class="lrow">${avatar(a, 38)}<div style="flex:1;display:flex;flex-direction:column"><span class="bs">${n}</span><span class="cap">${c}</span></div><span class="badge">${ic('aperture', 11, T.ink, 2)}Photographer</span></div>`).join('')}
+      ${[['A', 'Arjun M.', 'Shares 3,000 uploads, with a badge on every shot'], ['S', 'Sara K.', 'Joined 12 Dec']].map(([a, n, c]) => `<div class="lrow">${avatar(a, 38)}<div style="flex:1;display:flex;flex-direction:column"><span class="bs">${n}</span><span class="cap">${c}</span></div><span class="badge">${ic('aperture', 11, T.ink, 2)}Photographer</span></div>`).join('')}
       <span class="eyebrow">Guests · 142</span>
-      ${[['K', 'Kabir Singh', '31 photos · 1 video'], ['M', 'Meera Iyer', '24 photos · voice note'], ['D', 'Dev Patel', '36 photos · roll complete']].map(([a, n, c]) => `<div class="lrow">${avatar(a, 38)}<div style="flex:1;display:flex;flex-direction:column"><span class="bs">${n}</span><span class="cap">${c}</span></div>${ic('right', 18, T.subtle)}</div>`).join('')}
+      ${[['K', 'Kabir Singh', '31 photos · 1 video'], ['M', 'Meera I.', '24 photos · voice note'], ['R', 'Rohan S.', '36 photos · roll complete']].map(([a, n, c]) => `<div class="lrow">${avatar(a, 38)}<div style="flex:1;display:flex;flex-direction:column"><span class="bs">${n}</span><span class="cap">${c}</span></div>${ic('right', 18, T.subtle)}</div>`).join('')}
     </div>
     ${tabBar(HOST_TABS, 'people')}${homeInd(false)}`;
 
@@ -223,8 +223,8 @@
 
   S.joinPreview = () => `${statusBar(false)}
     <div class="scroll" style="padding:20px 20px 0;gap:16px">
-      <div class="hero" style="height:300px;background-image:${P(3)}"><div class="hero-grad"></div><div class="hero-txt"><span class="eyebrow" style="color:#fff">You’re invited</span><span class="display" style="color:#fff">Tanya <i>&amp;</i> Paul</span></div></div>
-      ${[['camera', 'Your own roll for the event', '36 shots, plus a video and a voice note'], ['zap', 'Photos appear live for everyone', 'Every guest’s shots in one album'], ['sparkles', 'Full quality, nothing compressed', 'Download the originals']].map(([i, t, c]) => `<div class="row" style="gap:12px"><span class="itile">${ic(i, 18, T.ink)}</span><div style="display:flex;flex-direction:column"><span class="bs">${t}</span><span class="cap">${c}</span></div></div>`).join('')}
+      <div class="hero" style="height:300px;background-image:${P(3)}"><div class="hero-grad"></div><div class="hero-txt"><span class="eyebrow" style="color:#fff">You’re invited</span><span class="display" style="color:#fff">Asha <i>&amp;</i> Dev</span></div></div>
+      ${[['camera', 'Your own roll for the event', 'Plus a video and a voice note'], ['zap', 'Photos appear live for everyone', 'Every guest’s shots in one album'], ['sparkles', 'Full quality, nothing compressed', 'Download the originals']].map(([i, t, c]) => `<div class="row" style="gap:12px"><span class="itile">${ic(i, 18, T.ink)}</span><div style="display:flex;flex-direction:column"><span class="bs">${t}</span><span class="cap">${c}</span></div></div>`).join('')}
       <div class="btn" style="margin-top:6px"><span>Enter the event</span></div>
     </div>${homeInd(false)}`;
 

@@ -115,6 +115,9 @@ sec('info', 'App Information', 'General › App Information', `
   <h3>Identity</h3>
   <div class="kv"><div>Bundle ID</div><div class="mono">${F.bundle.text}</div><div>SKU</div><div class="mono">${F.sku.text}</div><div>Primary category</div><div>${F.cat1.text}</div><div>Secondary category</div><div>${F.cat2.text}</div><div>Content rights</div><div>No third-party content</div></div>
   ${fk('privacy_url', 1)}
+  <h3>App Store Server Notifications (Version 2)</h3>
+  <p class="lede">Lets Apple tell RevenueCat about refunds and consumption requests straight away. Use the same RevenueCat URL for both. Find it in RevenueCat › Apps › Klickers (App Store) › Apple Server to Server notification settings.</p>
+  ${fk('notify_prod', 1)}${fk('notify_sandbox', 1)}
   <h3>Age rating (Edit › questionnaire)</h3>
   ${table(['Question', 'Answer'], [['Parental controls · Age assurance · Unrestricted web access', '<span class="no">No</span>'], ['User-generated content', '<span class="yes">Yes</span>'], ['Messaging and chat · Advertising', '<span class="no">No</span>'], ['All violence, sexual, profanity, mature, horror, medical, alcohol/drug, gambling, contest, loot box questions', '<span class="no">None / No</span>'], ['Made for Kids', '<span class="no">No</span>']])}
   <h3>Do it</h3>
@@ -122,6 +125,7 @@ sec('info', 'App Information', 'General › App Information', `
   ${chk('info-cat', 'Categories: Photo & Video, Lifestyle')}
   ${chk('info-age', 'Age rating questionnaire answered')}
   ${chk('info-privacy', 'Privacy Policy URL opens in Safari')}
+  ${chk('info-notify', 'Server notification URLs set (Production and Sandbox, Version 2)', 'Then press “Request a Test Notification” and check it shows up in RevenueCat')}
   ${chk('info-uk', 'Optional: English (U.K.) localization added with the second keyword set', 'See 01_metadata_and_aso.md')}`);
 
 sec('pricing', 'Pricing and Availability', 'General › Pricing and Availability', `
