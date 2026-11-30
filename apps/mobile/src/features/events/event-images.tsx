@@ -6,6 +6,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { View } from 'react-native';
 
 import { radius } from '@/constants/theme';
+import { screenMedia } from '@/features/safety/screen';
 import { api } from '@/services/api/client';
 import { makeStyles } from '@/theme';
 
@@ -27,6 +28,8 @@ export async function pickEventImage(eventId: string, kind: EventImageKind): Pro
 
 /** Shrinks a picked image on the phone and uploads it straight to storage; returns its key. */
 export async function uploadEventImage(eventId: string, kind: EventImageKind, uri: string): Promise<{ key: string; uri: string }> {
+  // Every guest sees these: nudity or sexual content is refused before anything is uploaded.
+  await screenMedia(uri, 'image');
   const edge = EVENT_IMAGE_MAX_EDGE[kind];
   const rendered = await ImageManipulator.manipulate(uri, { maxWidth: edge, maxHeight: edge }).renderAsync();
   // Logos and frames keep their transparent parts; posters are photos.

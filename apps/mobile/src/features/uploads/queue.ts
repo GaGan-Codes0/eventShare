@@ -1,6 +1,8 @@
 /**
  * Persistent upload queue — the "never lose a photo" guarantee.
  *
+ * 0. Photos and videos are checked for nudity on the phone first (features/safety/screen.ts);
+ *    anything refused never enters the queue.
  * 1. A captured/picked photo is first COPIED into the app's documents folder (original bytes,
  *    untouched) and written to queue.json, before any network call.
  * 2. Uploads run a few at a time: ask the API for signed URLs → PUT original + thumbnail
@@ -17,6 +19,7 @@ import { getThumbnailAsync } from 'expo-video-thumbnails';
 import { AppState, Platform } from 'react-native';
 
 import { setUploadKeepAlive } from '../../../modules/upload-keepalive';
+import { isBlocked, screenMedia } from '../safety/screen';
 
 import { api, ApiRequestError, isRetryable } from '@/services/api/client';
 import { getSessionUser, subscribeSession } from '@/services/api/session';
@@ -224,6 +227,18 @@ export async function enqueuePhoto(input: {
   const userId = getSessionUser()?.id;
   const id = Crypto.randomUUID();
   const kind = input.kind ?? 'photo';
+
+  // Nudity or sexual content never enters the queue. A refused recording that was ours to take
+  // (a fresh camera file, the picker's copy) isn't kept either.
+  try {
+    await screenMedia(input.uri, kind, input.durationMs);
+  } catch (err) {
+    if (isBlocked(err) && input.move) {
+      const f = new File(input.uri);
+      if (f.exists) f.delete();
+    }
+    throw err;
+  }
   const contentType = input.contentType && EXT[input.contentType] ? input.contentType : DEFAULT_TYPE[kind];
 
   // Keep the original exactly as captured. A long video can be gigabytes: never hold two copies.

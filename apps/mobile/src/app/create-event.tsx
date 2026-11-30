@@ -29,6 +29,7 @@ import { FocusStatusBar } from '@/components/focus-status-bar';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
 import { uploadEventImage } from '@/features/events/event-images';
+import { isBlocked, screenMedia } from '@/features/safety/screen';
 import { inviteLine, longDate, stampText } from '@/features/events/identity';
 import { AccentPicker, FontGrid, FramePicker, LookPicker, opensAt, RevealOptions, ThemeGrid } from '@/features/events/look-pickers';
 import { openEvent } from '@/features/events/open-event';
@@ -178,7 +179,14 @@ export default function CreateEvent() {
 
   async function pick(kind: 'logo' | 'poster') {
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: kind === 'logo' ? [1, 1] : [9, 10], quality: 1 });
-    if (!res.canceled) set(kind === 'logo' ? { logoUri: res.assets[0].uri } : { posterUri: res.assets[0].uri });
+    if (res.canceled) return;
+    // Checked now, so the host hears straight away rather than after the event is made.
+    try {
+      await screenMedia(res.assets[0].uri, 'image');
+    } catch (err) {
+      if (isBlocked(err)) return Alert.alert('This image can’t be used', err.message);
+    }
+    set(kind === 'logo' ? { logoUri: res.assets[0].uri } : { posterUri: res.assets[0].uri });
   }
 
   return (

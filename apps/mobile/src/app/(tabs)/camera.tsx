@@ -26,6 +26,7 @@ import { RefillAction } from '@/features/events/refill-action';
 import { useShootingPhase } from '@/features/events/shooting-window';
 import { lockText } from '@/features/gallery/album-view';
 import { useCurrentEvent } from '@/features/events/use-current-event';
+import { isBlocked } from '@/features/safety/screen';
 import { endPreparing, enqueuePhoto, startPreparing } from '@/features/uploads/queue';
 import { useUploadQueue } from '@/features/uploads/use-upload-queue';
 import { usePreferences } from '@/store/preferences';
@@ -210,7 +211,14 @@ export default function CameraScreen() {
         toast('That was your last shot. Roll complete');
       }
     } catch (err) {
-      Alert.alert("Couldn't save the photo", err instanceof Error ? err.message : 'Please try again.');
+      if (isBlocked(err)) {
+        // Off the screen straight away, and never uploaded.
+        setJustTaken(null);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert(shot.kind === 'video' ? 'This video can’t be shared' : 'This photo can’t be shared', err.message);
+      } else {
+        Alert.alert("Couldn't save the photo", err instanceof Error ? err.message : 'Please try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -428,6 +436,8 @@ export default function CameraScreen() {
     }
     // One item that can't be read or copied (a RAW file, a full disk) never drops the rest.
     let failed = 0;
+    // Refused by the nudity check (features/safety/screen.ts): never uploaded.
+    let blocked = 0;
     for (const asset of keptVideos) {
       try {
         await enqueuePhoto({
@@ -442,20 +452,32 @@ export default function CameraScreen() {
           // The picker's export is ours to take: a long video is never held twice.
           move: asset.uri.startsWith(Paths.cache.uri),
         });
-      } catch {
-        failed += 1;
+      } catch (err) {
+        if (isBlocked(err)) blocked += 1;
+        else failed += 1;
       }
     }
     for (const asset of picked) {
+      let original: Awaited<ReturnType<typeof uploadable>> | null = null;
       try {
-        const original = await uploadable(await originalFile(asset, access.granted));
+        original = await uploadable(await originalFile(asset, access.granted));
         await enqueuePhoto({ eventId: id, uri: original.uri, contentType: original.contentType, width: asset.width, height: asset.height, source: 'library' });
-        // The queue has its own copy now: drop the picker's and any JPEG made from a RAW file.
-        discardTemp(original.uri);
-        if (original.uri !== asset.uri) discardTemp(asset.uri);
-      } catch {
-        failed += 1;
+      } catch (err) {
+        if (isBlocked(err)) blocked += 1;
+        else failed += 1;
+      } finally {
+        // Queued (the queue has its own copy) or refused: either way the picker's copy and any
+        // JPEG made from a RAW file go. Only files in the cache are ever touched.
+        if (original) discardTemp(original.uri);
+        if (original?.uri !== asset.uri) discardTemp(asset.uri);
       }
+    }
+    if (blocked > 0) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert(
+        blocked === 1 ? '1 item wasn’t added' : `${blocked} items weren’t added`,
+        `${blocked === 1 ? 'It looks' : 'They look'} like nudity or sexual content, so ${blocked === 1 ? 'it wasn’t' : 'they weren’t'} uploaded. Please don't share photos like this. Klickers events are for everyone.`,
+      );
     }
     if (failed > 0) {
       Alert.alert(
@@ -463,7 +485,7 @@ export default function CameraScreen() {
         'This phone couldn’t read or copy them (RAW files, or the phone is full). Try saving them as JPEG first, or free up some space.',
       );
     }
-    if (failed < keptVideos.length + picked.length) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    if (failed + blocked < keptVideos.length + picked.length) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }
 
   if (!id) return <NoEventYet title="Your camera" />;
