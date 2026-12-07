@@ -2,6 +2,7 @@ import {
   GUEST_PHOTO_LIMITS,
   PLANS,
   planWith,
+  upgradesFrom,
   type CreateEventInput,
   type EventTheme,
   type EventType,
@@ -17,7 +18,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { Aperture, ArrowRight, Briefcase, Cake, Camera, ChevronLeft, Heart, ImagePlus, Sparkle, type LucideIcon } from 'lucide-react-native';
+import { Aperture, ArrowRight, Briefcase, Cake, Camera, ChevronLeft, Heart, ImagePlus, Lock, Sparkle, type LucideIcon } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, Switch, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
@@ -363,10 +364,23 @@ export default function CreateEvent() {
               {GUEST_PHOTO_LIMITS.map((n) => {
                 const selected = w.shots === n;
                 if (n > PLANS.free.maxGuestShots) {
+                  // Locked on a new (free) event: says which package has it and that upgrading comes right after.
+                  const needs = upgradesFrom('free').find((p) => p.maxGuestShots >= n);
                   return (
-                    <View key={String(n)} accessibilityLabel={`${n} shots: comes with an upgrade`} style={[styles.shot, styles.shotLocked]}>
+                    <Pressable
+                      key={String(n)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${n} shots: comes with ${needs?.name ?? 'a bigger package'}`}
+                      onPress={() =>
+                        Alert.alert(
+                          `${n} shots per guest come with ${needs?.name ?? 'a bigger package'}`,
+                          `New events start on the free package, with ${PLANS.free.maxGuestShots} shots each. Create your event, then upgrade it from Packages on its Overview and pick ${n} shots under Camera & rules.`,
+                        )
+                      }
+                      style={[styles.shot, styles.shotLocked]}>
+                      <Lock size={11} color={defaultTheme.colors.muted} />
                       <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{n}</Text>
-                    </View>
+                    </Pressable>
                   );
                 }
                 return (
@@ -383,7 +397,8 @@ export default function CreateEvent() {
               })}
             </View>
             <Text variant="caption" color="muted">
-              Free events give each guest {PLANS.free.maxGuestShots} shots and welcome {PLANS.free.maxGuests} guests. Upgrade any time for more.
+              New events start free: {PLANS.free.maxGuestShots} shots per guest and up to {PLANS.free.maxGuests} guests. Tap a locked number to see how
+              to get more. You can upgrade as soon as the event is made.
             </Text>
             <Text variant="bodyStrong" style={styles.mt}>
               When guests see the album
@@ -702,7 +717,7 @@ const useStyles = makeStyles(() => {
     logoImg: { width: '76%', height: '76%' },
     small: { height: 36, paddingHorizontal: space.md, borderRadius: 10, backgroundColor: colors.field, borderWidth: 1, borderColor: colors.lineStrong, justifyContent: 'center' },
     shots: { flexDirection: 'row', gap: 6 },
-    shotLocked: { opacity: 0.45, borderStyle: 'dashed' },
+    shotLocked: { flexDirection: 'row', gap: 3, opacity: 0.6, borderStyle: 'dashed' },
     shot: { flex: 1, height: 46, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
     shotOn: { backgroundColor: colors.primary, borderColor: colors.primary },
     shotText: { fontFamily: defaultTheme.fonts.mono, fontSize: 16, color: colors.ink },

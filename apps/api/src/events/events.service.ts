@@ -15,6 +15,8 @@ import {
   MAX_EVENT_IMAGE_BYTES,
   HOST_PHOTO_LIMIT,
   PLANS,
+  hasCustomLimits,
+  limitsFor,
   photoLimitFor,
   upgradesFrom,
   upgradeProductId,
@@ -24,6 +26,7 @@ import {
   VIDEO_LIMIT_MS,
   VOICE_LIMIT_MS,
   type ApiError,
+  type EventLimits,
   type Plan,
   type PlanId,
   type CreateEventImageUploadInput,
@@ -50,7 +53,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL
 import sharp from 'sharp';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventMembers, eventPurchases, events, faceProfiles, photographerInvites, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
+import { eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photographerInvites, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
 import { MailService } from '../mail/mail.service.js';
 import { RevenueCatService } from '../purchases/revenuecat.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
@@ -72,7 +75,10 @@ function upgradeFor(plan: PlanId, allows: (p: Plan) => boolean) {
   return upgradesFrom(plan).find(allows);
 }
 
-/** "That needs Celebration": refused because of the event's package, never a dead end for the host. */
+/**
+ * "That needs Celebration": refused because of the event's package, never a dead end for the host.
+ * Past the biggest package, the way on is a custom package (Packages → Custom package in the app).
+ */
 function planRequired(what: string, plan: PlanId, allows: (p: Plan) => boolean): never {
   const next = upgradeFor(plan, allows);
   const body: ApiError = {
@@ -80,15 +86,20 @@ function planRequired(what: string, plan: PlanId, allows: (p: Plan) => boolean):
     code: 'PLAN_REQUIRED',
     message: next
       ? `${next.name} includes ${what.charAt(0).toLowerCase()}${what.slice(1)}. Upgrade this event to use it.`
-      : `${what} isn't included in this event's package.`,
+      : `${what} isn't included in this event's package. For more, ask us about a custom package from Packages.`,
   };
   throw new ForbiddenException(body);
 }
 
-/** When the gallery closes: the package's days, counted from the event day (or creation). */
-export function accessEndsAt(event: Pick<EventRow, 'plan' | 'startsAt' | 'createdAt'>) {
+/** What this event allows: its package's limits, raised by a custom package if it has one. */
+export function limitsOf(event: Pick<EventRow, 'plan' | 'customLimits'>): EventLimits {
+  return limitsFor(event.plan, event.customLimits);
+}
+
+/** When the gallery closes: the event's days (package or custom), counted from the event day (or creation). */
+export function accessEndsAt(event: Pick<EventRow, 'plan' | 'customLimits' | 'startsAt' | 'createdAt'>) {
   const from = event.startsAt && event.startsAt > event.createdAt ? event.startsAt : event.createdAt;
-  return new Date(from.getTime() + PLANS[event.plan].accessDays * 24 * 60 * 60_000);
+  return new Date(from.getTime() + limitsOf(event).accessDays * 24 * 60 * 60_000);
 }
 
 /** "Tanya & Paul" for a wedding with both names, else the title. */
@@ -267,14 +278,23 @@ export class EventsService {
             .where(and(this.openInvites(event.id), eq(photographerInvites.email, user.email)))
             .limit(1)
         : [];
-      if (!invited && (await this.guestCount(event.id)) >= PLANS[event.plan].maxGuests) {
+      const { maxGuests } = limitsOf(event);
+      if (!invited && (await this.guestCount(event.id)) >= maxGuests) {
+        // Noted once per person, so the host sees that people are waiting to get in.
+        const [noted] = await this.db
+          .insert(eventTurnedAway)
+          .values({ eventId: event.id, userId })
+          .onConflictDoNothing()
+          .returning({ userId: eventTurnedAway.userId });
+        if (noted) await this.realtime.touch(event.id, 'rev');
         const body: ApiError = {
           statusCode: 403,
           code: 'EVENT_FULL',
-          message: `This event is full (${PLANS[event.plan].maxGuests} guests). Ask the host to upgrade it so more people can join.`,
+          message: `This event is full (${maxGuests} guests). We've let the host know you tried to join. Ask them to make room so you can get in.`,
         };
         throw new ForbiddenException(body);
       }
+      await this.db.delete(eventTurnedAway).where(and(eq(eventTurnedAway.eventId, event.id), eq(eventTurnedAway.userId, userId)));
       if (rejoining) {
         await this.db
           .update(eventMembers)
@@ -355,7 +375,7 @@ export class EventsService {
     const limit = input.guestPhotoLimit;
     if (limit !== undefined && limit !== event.guestPhotoLimit) {
       if (limit === null) planRequired('Unlimited shots', event.plan, () => false);
-      if (limit > plan.maxGuestShots) planRequired(`${limit} shots per guest`, event.plan, (p) => p.maxGuestShots >= limit);
+      if (limit > limitsOf(event).maxGuestShots) planRequired(`${limit} shots per guest`, event.plan, (p) => p.maxGuestShots >= limit);
     }
     if (!plan.branding) {
       const allows = (p: Plan) => p.branding;
@@ -395,6 +415,8 @@ export class EventsService {
         await tx.update(events).set({ plan }).where(eq(events.id, eventId));
       });
     }
+    // More room now: the people turned away so far can simply try again.
+    await this.db.delete(eventTurnedAway).where(eq(eventTurnedAway.eventId, eventId));
     await this.realtime.touch(eventId, 'rev');
     return this.detail(eventId, hostId);
   }
@@ -431,6 +453,7 @@ export class EventsService {
       if (!saved) throw new ConflictException('This payment has already been used for an upgrade.');
       await tx.update(events).set({ plan }).where(eq(events.id, eventId));
     });
+    await this.db.delete(eventTurnedAway).where(eq(eventTurnedAway.eventId, eventId));
     await this.realtime.touch(eventId, 'rev');
     return { restored: plan, event: await this.detail(eventId, hostId) };
   }
@@ -469,7 +492,7 @@ export class EventsService {
     const target = await this.db.query.users.findFirst({ where: eq(users.id, targetUserId) });
     if (input.role === 'photographer') {
       // Their own open invite (if any) is the slot they're taking, so it doesn't count twice.
-      if ((await this.slotsUsed(eventId, targetUserId, target?.email ?? undefined)) >= PLANS[event.plan].photographers) this.slotsFull(event.plan);
+      if ((await this.slotsUsed(eventId, targetUserId, target?.email ?? undefined)) >= limitsOf(event).photographers) this.slotsFull(event);
     }
     const updated = await this.db
       .update(eventMembers)
@@ -519,9 +542,9 @@ export class EventsService {
     return and(eq(photographerInvites.eventId, eventId), isNull(photographerInvites.acceptedAt), isNull(photographerInvites.cancelledAt));
   }
 
-  private slotsFull(plan: PlanId): never {
-    const slots = PLANS[plan].photographers;
-    const next = upgradeFor(plan, (p) => p.photographers > slots);
+  private slotsFull(event: EventRow): never {
+    const slots = limitsOf(event).photographers;
+    const next = upgradeFor(event.plan, (p) => p.photographers > slots);
     const body: ApiError = {
       statusCode: 409,
       code: 'PHOTOGRAPHER_SLOTS_FULL',
@@ -570,7 +593,7 @@ export class EventsService {
       return { status: 'joined', member: await this.setMemberRole(eventId, hostId, user.id, { role: 'photographer' }) };
     }
 
-    if ((await this.slotsUsed(eventId)) >= PLANS[event.plan].photographers) this.slotsFull(event.plan);
+    if ((await this.slotsUsed(eventId)) >= limitsOf(event).photographers) this.slotsFull(event);
     try {
       const [row] = await this.db
         .insert(photographerInvites)
@@ -642,7 +665,7 @@ export class EventsService {
     if (me.role === 'photographer') {
       // One allowance for all the photographers: taken one at a time per event, so it can't overshoot.
       await conn.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`photographer-pool:${eventId}`}))`);
-      const pool = PLANS[event.plan].photographerPhotos;
+      const pool = limitsOf(event).photographerPhotos;
       if ((await this.photographerPhotosUsed(conn, eventId)) >= pool) {
         const next = upgradeFor(event.plan, (p) => p.photographerPhotos > pool);
         const body: ApiError = {
@@ -692,7 +715,7 @@ export class EventsService {
    */
   async reserveMediaTime(conn: Conn, eventId: string, userId: string, kind: 'video' | 'voice', ms: number, adjust = false) {
     const { event, member: me } = await this.requireMember(eventId, userId);
-    const plan = PLANS[event.plan];
+    const plan = limitsOf(event);
     // Photographers share a number of videos instead of a time limit: a new video takes one,
     // and correcting a video's length afterwards (adjust) changes nothing for them.
     if (kind === 'video' && me.role === 'photographer') {
@@ -744,7 +767,7 @@ export class EventsService {
 
   /** Video or voice time for someone in this role: the package's for guests, the usual for the host. */
   private mediaLimitMs(event: EventRow, role: EventRole, kind: 'video' | 'voice') {
-    if (role === 'member') return kind === 'video' ? PLANS[event.plan].guestVideoMs : PLANS[event.plan].guestVoiceMs;
+    if (role === 'member') return kind === 'video' ? limitsOf(event).guestVideoMs : limitsOf(event).guestVoiceMs;
     return kind === 'video' ? VIDEO_LIMIT_MS : VOICE_LIMIT_MS;
   }
 
@@ -905,7 +928,7 @@ export class EventsService {
       eq(photos.pendingReview, false),
       isNull(photos.deletedAt),
     );
-    const [[p], [pending], slots, memberCount, guestCount, poolUsed] = await Promise.all([
+    const [[p], [pending], slots, memberCount, guestCount, poolUsed, [away]] = await Promise.all([
       this.db.select({ n: count() }).from(photos).where(shared),
       member.role === 'host'
         ? this.db
@@ -917,7 +940,11 @@ export class EventsService {
       this.memberCount(event.id),
       this.guestCount(event.id),
       member.role === 'photographer' ? this.photographerPhotosUsed(this.db, event.id) : Promise.resolve(0),
+      member.role === 'host'
+        ? this.db.select({ n: count() }).from(eventTurnedAway).where(eq(eventTurnedAway.eventId, event.id))
+        : Promise.resolve([{ n: 0 }]),
     ]);
+    const limits = limitsOf(event);
     const photographer = member.role === 'photographer';
     // Without a poster from the host, the newest photo you can see is the cover.
     const [latest] = await this.db
@@ -934,6 +961,9 @@ export class EventsService {
       role: member.role,
       plan: event.plan,
       accessEndsAt: accessEndsAt(event).toISOString(),
+      limits,
+      customPackage: hasCustomLimits(event.plan, event.customLimits),
+      turnedAway: away?.n ?? 0,
       guestCount,
       memberCount,
       // Slots taken, open email invites included (as the prototype counts them).
@@ -942,7 +972,7 @@ export class EventsService {
       pendingReviewCount: pending?.n ?? 0,
       hasFaceProfile: event.findMyPhotos ? await this.hasFaceProfile(event.id, member.userId) : false,
       // Photographers see the allowance they share, and how much of it all of them have used.
-      photoLimit: photographer ? PLANS[event.plan].photographerPhotos : photoLimitFor(member.role, event.guestPhotoLimit, member.bonusShots),
+      photoLimit: photographer ? limits.photographerPhotos : photoLimitFor(member.role, event.guestPhotoLimit, member.bonusShots),
       ...(await this.refillState(event, member)),
       photosUsed: photographer ? poolUsed : member.photosUsed,
       videoLimitMs: this.mediaLimitMs(event, member.role, 'video'),

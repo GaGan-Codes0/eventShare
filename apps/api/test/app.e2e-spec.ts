@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { upgradeProductId, type PlanId } from '@eventshare/shared';
+import { PLANS, upgradeProductId, type PlanId } from '@eventshare/shared';
+import { eq } from 'drizzle-orm';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import sharp from 'sharp';
@@ -16,6 +17,8 @@ import { WebSocket } from 'ws';
 
 import { AppModule } from './../src/app.module.js';
 import { ENV, loadEnv } from './../src/config/env.js';
+import { DB, type Db } from './../src/db/db.module.js';
+import { events as eventsTable } from './../src/db/schema.js';
 import { MailService } from './../src/mail/mail.service.js';
 import { PhotosService } from './../src/photos/photos.service.js';
 import { RevenueCatService, type VerifiedPurchase } from './../src/purchases/revenuecat.service.js';
@@ -1100,6 +1103,51 @@ describe('core flow (e2e)', () => {
     await http().post('/auth/password/reset').send({ email: email2, code: code2, password: 'new-password-2' }).expect(400);
     await http().post('/auth/login').send({ email: email2, password: 'old-password-2' }).expect(200);
     mail.mockRestore();
+  });
+
+  it('raises one event\'s limits with a custom package, and tells the host who was turned away', async () => {
+    const http = () => request(app.getHttpServer());
+    const h = `cp-host${run}`;
+    const created = await http().post('/events').set(as(h)).send({ name: 'Annual offsite' }).expect(201);
+    const eventId = created.body.id as string;
+    const code = created.body.joinCode as string;
+    expect(created.body).toMatchObject({ limits: { maxGuests: PLANS.free.maxGuests, maxGuestShots: 10 }, customPackage: false, turnedAway: 0 });
+
+    // Free takes 10 guests; the 11th is turned away, and the host is told (once per person).
+    for (let i = 0; i < PLANS.free.maxGuests; i++) await http().post('/join').set(as(`cp-g${i}-${run}`)).send({ code }).expect(201);
+    const late = `cp-late${run}`;
+    for (let i = 0; i < 2; i++) {
+      const full = await http().post('/join').set(as(late)).send({ code }).expect(403);
+      expect(full.body.code).toBe('EVENT_FULL');
+    }
+    expect((await http().get(`/events/${eventId}`).set(as(h))).body.turnedAway).toBe(1);
+    expect((await http().get(`/events/${eventId}`).set(as('cp-g0-' + run))).body.turnedAway).toBe(0); // only the host sees it
+
+    // Klickers sets a custom package (admin tool): 12 guests and up to 100 shots each.
+    const db = app.get<Db>(DB);
+    await db.update(eventsTable).set({ customLimits: { maxGuests: 12, maxGuestShots: 100 } }).where(eq(eventsTable.id, eventId));
+    const custom = (await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body;
+    expect(custom).toMatchObject({ plan: 'free', customPackage: true, limits: { maxGuests: 12, maxGuestShots: 100, photographers: PLANS.free.photographers } });
+
+    // The person turned away gets in now, and is no longer counted as waiting.
+    await http().post('/join').set(as(late)).send({ code }).expect(201);
+    expect((await http().get(`/events/${eventId}`).set(as(h))).body.turnedAway).toBe(0);
+
+    // Bigger rolls are allowed up to the custom limit; past it, the host is pointed at a custom package.
+    expect((await http().patch(`/events/${eventId}`).set(as(h)).send({ guestPhotoLimit: 100 }).expect(200)).body.guestPhotoLimit).toBe(100);
+    const tooMany = await http().patch(`/events/${eventId}`).set(as(h)).send({ guestPhotoLimit: 150 }).expect(403);
+    expect(tooMany.body).toMatchObject({ code: 'PLAN_REQUIRED' });
+    expect(tooMany.body.message).toContain('custom package');
+    await http().patch(`/events/${eventId}`).set(as(h)).send({ guestPhotoLimit: 120 }).expect(400); // not a choice
+    expect((await http().get(`/events/${eventId}`).set(as(late))).body.photoLimit).toBe(100);
+
+    // Full again at 12; an upgrade gives more room and clears the waiting list. The custom limits still count where bigger.
+    await http().post('/join').set(as(`cp-g10-${run}`)).send({ code }).expect(201);
+    await http().post('/join').set(as(`cp-late2${run}`)).send({ code }).expect(403);
+    expect((await http().get(`/events/${eventId}`).set(as(h))).body.turnedAway).toBe(1);
+    await upgrade(as(h), eventId, 'party');
+    const upgraded = (await http().get(`/events/${eventId}`).set(as(h))).body;
+    expect(upgraded).toMatchObject({ turnedAway: 0, customPackage: true, limits: { maxGuests: PLANS.party.maxGuests, maxGuestShots: 100 } });
   });
 
   it('rejects bad input and missing auth', async () => {

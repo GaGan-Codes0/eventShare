@@ -162,6 +162,13 @@
       "when": 1795789510523,
       "tag": "0022_password_resets",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796619606097,
+      "tag": "0023_custom_packages",
+      "breakpoints": true
     }
   ]
 }

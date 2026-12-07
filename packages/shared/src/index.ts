@@ -125,7 +125,10 @@ export type NameJoiner = (typeof NAME_JOINERS)[number];
 
 /** Shots per guest the host can pick, or null for no limit. 36 (a roll of film) by default. */
 export const GUEST_PHOTO_LIMITS = [10, 24, 36, 50] as const;
-export type GuestPhotoLimit = (typeof GUEST_PHOTO_LIMITS)[number];
+/** Bigger rolls, only for events on a custom package that allows them. */
+export const CUSTOM_GUEST_PHOTO_LIMITS = [75, 100, 150, 200, 300] as const;
+export const ALL_GUEST_PHOTO_LIMITS = [...GUEST_PHOTO_LIMITS, ...CUSTOM_GUEST_PHOTO_LIMITS] as const;
+export type GuestPhotoLimit = (typeof ALL_GUEST_PHOTO_LIMITS)[number];
 export const DEFAULT_GUEST_PHOTO_LIMIT: GuestPhotoLimit = 36;
 export const PHOTOGRAPHER_PHOTO_LIMIT = 1000;
 /** The host's own shots per event: the same as a designated photographer. */
@@ -256,9 +259,60 @@ export function planWith(feature: 'customLook' | 'downloadAll' | 'branding'): Pl
   return PLAN_IDS.map((id) => PLANS[id]).find((p) => p[feature])!;
 }
 
-/** Shot choices the host can pick in this package. */
-export function guestShotChoices(plan: PlanId): GuestPhotoLimit[] {
-  return GUEST_PHOTO_LIMITS.filter((n) => n <= PLANS[plan].maxGuestShots);
+/** Shot choices up to an event's most shots per guest (see EventLimits.maxGuestShots). */
+export function guestShotChoices(maxGuestShots: number): GuestPhotoLimit[] {
+  return ALL_GUEST_PHOTO_LIMITS.filter((n) => n <= maxGuestShots);
+}
+
+// ---------- an event's own limits ----------
+
+/** What an event allows: its package's numbers, raised where Klickers agreed a custom package. */
+export type EventLimits = Pick<
+  Plan,
+  'maxGuests' | 'maxGuestShots' | 'guestVideoMs' | 'guestVoiceMs' | 'photographers' | 'photographerPhotos' | 'photographerVideos' | 'accessDays'
+>;
+export const LIMIT_KEYS = [
+  'maxGuests',
+  'maxGuestShots',
+  'guestVideoMs',
+  'guestVoiceMs',
+  'photographers',
+  'photographerPhotos',
+  'photographerVideos',
+  'accessDays',
+] as const satisfies readonly (keyof EventLimits)[];
+
+const count = (max: number) => z.number().int().min(1).max(max);
+/**
+ * A custom package: limits Klickers set for one event after talking to its host (large or company
+ * events). Only raises what the package gives; set by Klickers' admin tool, never by the app.
+ */
+export const customLimitsSchema = z
+  .object({
+    maxGuests: count(100_000),
+    maxGuestShots: count(Math.max(...ALL_GUEST_PHOTO_LIMITS)),
+    guestVideoMs: count(10 * 60_000),
+    guestVoiceMs: count(10 * 60_000),
+    photographers: count(50),
+    photographerPhotos: count(1_000_000),
+    photographerVideos: count(10_000),
+    accessDays: count(3650),
+  })
+  .partial()
+  .strict();
+export type CustomLimits = z.infer<typeof customLimitsSchema>;
+
+/** The event's limits: for each, the package's number or the custom one, whichever is bigger. */
+export function limitsFor(plan: PlanId, custom?: CustomLimits | null): EventLimits {
+  const base = PLANS[plan];
+  const out = {} as EventLimits;
+  for (const k of LIMIT_KEYS) out[k] = Math.max(base[k], custom?.[k] ?? 0);
+  return out;
+}
+
+/** True when a custom package raises anything above the event's package. */
+export function hasCustomLimits(plan: PlanId, custom?: CustomLimits | null): boolean {
+  return LIMIT_KEYS.some((k) => (custom?.[k] ?? 0) > PLANS[plan][k]);
 }
 
 /**
@@ -310,7 +364,7 @@ export function shootingPhase(role: EventRole, startsAt: string | Date | null, n
 }
 
 const guestPhotoLimit = z.union([
-  z.literal(GUEST_PHOTO_LIMITS, { error: `Choose ${GUEST_PHOTO_LIMITS.join(', ')} or no limit` }),
+  z.literal(ALL_GUEST_PHOTO_LIMITS, { error: `Choose ${ALL_GUEST_PHOTO_LIMITS.join(', ')} or no limit` }),
   z.null(),
 ]);
 
@@ -639,6 +693,15 @@ export type EventSummary = EventIdentity &
     /** The package the host bought for this event, and when its gallery closes. */
     plan: PlanId;
     accessEndsAt: string;
+    /** What this event allows: its package's limits, raised by a custom package if it has one. */
+    limits: EventLimits;
+    /** Klickers set a custom package for this event (limits above its package's). */
+    customPackage: boolean;
+    /**
+     * Host: people who tried to join while the guest list was full and haven't got in since
+     * (0 for others). Starts again from 0 when the limits change.
+     */
+    turnedAway: number;
     /** Guests in the event (not the host or photographers), counted against the package. */
     guestCount: number;
     memberCount: number;

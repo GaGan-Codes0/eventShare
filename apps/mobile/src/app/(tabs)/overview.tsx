@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { ArrowUpRight, Calendar, Check, ChevronRight, Download, Eye, MapPin, Package, Plus, QrCode, ShieldCheck } from 'lucide-react-native';
+import { ArrowUpRight, Calendar, Check, ChevronRight, Download, Eye, MapPin, Package, Plus, QrCode, ShieldCheck, UserX } from 'lucide-react-native';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button, LoadingState, Text } from '@/components/ui';
@@ -9,7 +9,7 @@ import { radius, screenPadding, space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
 import { HostHeader } from '@/features/events/event-header';
 import { longDate } from '@/features/events/identity';
-import { openPlans, planOf, PlanTag, shortDate } from '@/features/events/plan';
+import { contactForCustomPackage, openPlans, packageName, planOf, PlanTag, shortDate } from '@/features/events/plan';
 import { useShootingPhase } from '@/features/events/shooting-window';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
@@ -19,6 +19,7 @@ import { FilteredImage } from '@/features/gallery/photo-filters';
 import { PhotoCell } from '@/features/gallery/photo-grid';
 import { useMembers, usePhotographerInvites, usePhotos } from '@/services/api/hooks';
 import { makeStyles, ThemeProvider, useEventLook, useTheme } from '@/theme';
+import { plural } from '@/utils/format';
 
 /** The host's dashboard: the event, how it's going, invite, shoot, review, and the live feed. */
 export default function Overview() {
@@ -95,6 +96,29 @@ export default function Overview() {
           <Stat value={`${event.photographerCount}/${planOf(event).photographers}`} label="Photographers" />
         </View>
 
+        {/* People who tried to join while the guest list was full: the host hears about it, with the way to make room. */}
+        {event.turnedAway > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityHint={next ? 'Opens the packages' : 'Writes to Klickers about a custom package'}
+            onPress={() => (next ? openPlans() : contactForCustomPackage(event))}
+            style={({ pressed }) => [styles.guestView, styles.away, pressed && { opacity: 0.85 }]}>
+            <View style={[styles.guestViewIcon, { backgroundColor: colors.surface }]}>
+              <UserX size={18} color={colors.ink} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.guestViewTitle}>
+                {plural(event.turnedAway, 'person', 'people')} couldn{'’'}t join
+              </Text>
+              <Text style={styles.guestViewCaption}>
+                Your guest list is full ({event.guestCount}/{planOf(event).maxGuests}).{' '}
+                {next ? 'Upgrade to make room, then ask them to try again.' : 'Ask us about a custom package to make room.'}
+              </Text>
+            </View>
+            <ChevronRight size={16} color={colors.ink} />
+          </Pressable>
+        )}
+
         {/* While a bigger package exists: a solid Upgrade block with what it adds. On the top package: a plain row. */}
         {next ? (
           <UpgradeCard top={upgradesFrom(event.plan).at(-1) ?? next} full={event.guestCount >= planOf(event).maxGuests} />
@@ -104,8 +128,8 @@ export default function Overview() {
               <Package size={18} color={colors.ink} />
             </View>
             <View style={styles.flex}>
-              <Text style={styles.guestViewTitle}>{planOf(event).name}</Text>
-              <Text style={styles.guestViewCaption}>Gallery open until {shortDate(event.accessEndsAt)}</Text>
+              <Text style={styles.guestViewTitle}>{packageName(event)}</Text>
+              <Text style={styles.guestViewCaption}>Gallery open until {shortDate(event.accessEndsAt)}. Need more? Ask about a custom package.</Text>
             </View>
             <ChevronRight size={16} color={colors.ink} />
           </Pressable>
@@ -329,6 +353,7 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
   feed: { gap: space.xs },
   feedRow: { flexDirection: 'row', gap: space.xs },
   guestView: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+  away: { backgroundColor: colors.warm, borderColor: colors.warm },
   guestViewIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: colors.sage, alignItems: 'center', justifyContent: 'center' },
   guestViewTitle: { fontFamily: fonts.sansSemiBold, fontSize: 14, lineHeight: 18, color: colors.ink },
   guestViewCaption: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 16, color: colors.muted },

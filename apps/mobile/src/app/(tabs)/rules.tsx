@@ -1,4 +1,5 @@
 import {
+  CUSTOM_GUEST_PHOTO_LIMITS,
   GUEST_PHOTO_LIMITS,
   planWith,
   upgradesFrom,
@@ -6,22 +7,21 @@ import {
   type GuestPhotoLimit,
   type UpdateEventInput,
 } from '@eventshare/shared';
-import { Aperture, CalendarClock, Download, ImagePlus, Lock, ScanFace, ShieldCheck, type LucideIcon } from 'lucide-react-native';
+import { Aperture, CalendarClock, ChevronRight, Download, ImagePlus, Lock, ScanFace, ShieldCheck, type LucideIcon } from 'lucide-react-native';
 import { Alert, Pressable, ScrollView, Switch, View } from 'react-native';
 
 import { toast } from '@/components/toast';
 import { LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { HostHeader } from '@/features/events/event-header';
-import { LockedNote, openPlans, planOf } from '@/features/events/plan';
+import { contactForCustomPackage, explainLocked, LockedNote, planOf } from '@/features/events/plan';
 import { opensAt, RevealOptions } from '@/features/events/look-pickers';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useUpdateEvent } from '@/services/api/hooks';
 import { makeStyles, useTheme } from '@/theme';
 
-const SHOT_NOTE =
-  'Most event-camera apps give guests 10 to 25 shots, with 25 the usual default. We start at 36, a full roll of film: enough for a long day, few enough to keep every shot intentional.';
+const SHOT_NOTE = 'A limited roll keeps every shot intentional: most event-camera apps give guests 10 to 25.';
 
 /** Host: how many shots guests get, when the album opens, and the event's rules. */
 export default function Rules() {
@@ -43,6 +43,15 @@ function RulesBody({ event }: { event: EventDetail }) {
       onError: (e) => Alert.alert("Couldn't save", e.message),
     });
   }
+
+  // Shot choices: the usual four, plus the bigger rolls a custom package allows.
+  const shotChoices: (number | null)[] = [
+    ...GUEST_PHOTO_LIMITS,
+    ...CUSTOM_GUEST_PHOTO_LIMITS.filter((n) => n <= plan.maxGuestShots),
+    ...(event.guestPhotoLimit === null ? [null] : []),
+  ];
+  // No package gives more shots than this event has: the way on is a custom package.
+  const shotsTopped = !upgradesFrom(event.plan).some((p) => p.maxGuestShots > plan.maxGuestShots);
 
   const rules: { title: string; caption: string; icon: LucideIcon; on: boolean; change: (on: boolean) => UpdateEventInput; locked?: boolean }[] = [
     {
@@ -91,17 +100,18 @@ function RulesBody({ event }: { event: EventDetail }) {
         <Text variant="bodyStrong">Shots per guest</Text>
         <View style={styles.shots} accessibilityRole="radiogroup" accessibilityLabel="Shots per guest">
           {/* No ∞: every guest gets a roll. Older events that had no limit still show it until changed. */}
-          {[...GUEST_PHOTO_LIMITS, ...(event.guestPhotoLimit === null ? [null] : [])].map((n) => {
+          {shotChoices.map((n) => {
             const selected = event.guestPhotoLimit === n;
-            // More shots than the package allows: shown, locked, and a tap shows the packages.
+            // More shots than the event allows: shown, locked, and a tap says which package has them.
             const locked = !selected && (n === null || n > plan.maxGuestShots);
             if (locked) {
+              const needs = n === null ? undefined : upgradesFrom(event.plan).find((p) => p.maxGuestShots >= n);
               return (
                 <Pressable
                   key={String(n)}
                   accessibilityRole="button"
-                  accessibilityLabel={`${n} shots: needs a bigger package`}
-                  onPress={openPlans}
+                  accessibilityLabel={`${n} shots: comes with ${needs?.name ?? 'a custom package'}`}
+                  onPress={() => explainLocked(`${n} shots per guest`, needs ?? null, event)}
                   style={[styles.shot, styles.shotLocked]}>
                   <Lock size={11} color={colors.muted} />
                   <Text style={[styles.shotText, { fontFamily: fonts.mono, color: colors.muted }]}>{n}</Text>
@@ -124,12 +134,24 @@ function RulesBody({ event }: { event: EventDetail }) {
           })}
         </View>
         <Text variant="caption" color="muted">
-          {upgradesFrom(event.plan).length && plan.maxGuestShots < 50 ? `${plan.name} allows up to ${plan.maxGuestShots} shots per guest. ` : ''}
+          {`This event allows up to ${plan.maxGuestShots} shots per guest. `}
           {SHOT_NOTE}
           {event.guestPhotoLimit !== null && !(GUEST_PHOTO_LIMITS as readonly number[]).includes(event.guestPhotoLimit)
             ? ` This event is on ${event.guestPhotoLimit}, an older choice.`
             : ''}
         </Text>
+        {shotsTopped && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityHint="Writes to Klickers about a custom package"
+            onPress={() => contactForCustomPackage(event)}
+            style={({ pressed }) => [styles.more, pressed && { opacity: 0.7 }]}>
+            <Text variant="label" style={styles.flex}>
+              Need more than {plan.maxGuestShots} shots per guest? Ask about a custom package
+            </Text>
+            <ChevronRight size={16} color={colors.ink} />
+          </Pressable>
+        )}
         <View style={styles.note}>
           <Aperture size={16} color={colors.ink} />
           <Text variant="caption">
@@ -148,7 +170,14 @@ function RulesBody({ event }: { event: EventDetail }) {
         </Text>
         <View style={styles.group}>
           {rules.map((rule, i) => (
-            <View key={rule.title} style={[styles.option, i > 0 && styles.divider]}>
+            // A locked rule's whole row explains itself when tapped (its switch can't be turned on).
+            <Pressable
+              key={rule.title}
+              accessibilityRole={rule.locked ? 'button' : undefined}
+              accessibilityHint={rule.locked ? `Comes with ${planWith('branding').name}` : undefined}
+              disabled={!rule.locked}
+              onPress={() => explainLocked(rule.title, planWith('branding'), event)}
+              style={[styles.option, i > 0 && styles.divider]}>
               <rule.icon size={18} color={colors.ink} />
               <View style={styles.flex}>
                 <Text variant="bodyStrong">{rule.title}</Text>
@@ -157,16 +186,18 @@ function RulesBody({ event }: { event: EventDetail }) {
                 </Text>
                 {rule.locked && <LockedNote plan={planWith('branding')} />}
               </View>
-              <Switch
-                accessibilityLabel={rule.title}
-                value={rule.on}
-                disabled={rule.locked}
-                onValueChange={(on) => save(rule.change(on))}
-                trackColor={{ true: colors.primary, false: colors.lineStrong }}
-                thumbColor={colors.surface}
-                ios_backgroundColor={colors.lineStrong}
-              />
-            </View>
+              <View pointerEvents={rule.locked ? 'none' : 'auto'}>
+                <Switch
+                  accessibilityLabel={rule.title}
+                  value={rule.on}
+                  disabled={rule.locked}
+                  onValueChange={(on) => save(rule.change(on))}
+                  trackColor={{ true: colors.primary, false: colors.lineStrong }}
+                  thumbColor={colors.surface}
+                  ios_backgroundColor={colors.lineStrong}
+                />
+              </View>
+            </Pressable>
           ))}
         </View>
 
@@ -180,12 +211,13 @@ const useStyles = makeStyles(({ colors }) => ({
   body: { padding: screenPadding, paddingBottom: space['4xl'], gap: space.sm + 2 },
   section: { marginTop: space.lg },
   flex: { flex: 1, gap: 2 },
-  shots: { flexDirection: 'row', gap: space.sm },
-  shot: { flex: 1, height: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  shots: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  shot: { flexGrow: 1, flexBasis: '20%', height: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   shotOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   shotLocked: { flexDirection: 'row', gap: 3, backgroundColor: colors.field, borderStyle: 'dashed' },
   shotText: { fontSize: 15 },
   note: { flexDirection: 'row', alignItems: 'center', gap: space.sm, padding: space.md, borderRadius: radius.md, backgroundColor: colors.warm },
+  more: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
   group: { borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' },
   option: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.lg - 2 },
   divider: { borderTopWidth: 1, borderTopColor: colors.line },

@@ -1,4 +1,4 @@
-import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type EventTheme, type FrameTemplate } from '@eventshare/shared';
+import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type CustomLimits, type EventTheme, type FrameTemplate } from '@eventshare/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -83,10 +83,18 @@ export const events = pgTable(
     /** One code per event, shared as a link and a QR. Host can rotate it. */
     joinCode: text('join_code').notNull().unique(),
     coverPhotoId: uuid('cover_photo_id'),
-    /** How many photos each guest may upload: 10, 24, 36 or 50; null is no limit. Older events may have 20/40/60. */
+    /**
+     * How many photos each guest may upload: 10, 24, 36 or 50 (75 to 300 on a custom package); null
+     * is no limit. Older events may have 20/40/60.
+     */
     guestPhotoLimit: integer('guest_photo_limit').default(36),
     /** The package the host bought (see PLANS). Events from before packages were made Branded. */
     plan: eventPlan('plan').notNull().default('free'),
+    /**
+     * A custom package Klickers agreed with the host (scripts: dist/admin/custom-package.js): limits
+     * that raise the package's. Null: just the package. Validated by customLimitsSchema.
+     */
+    customLimits: jsonb('custom_limits').$type<CustomLimits>(),
     revealMode: revealMode('reveal_mode').notNull().default('live'),
     /** Until then guests see only their own photos. Null: open now. */
     albumOpensAt: timestamp('album_opens_at', { withTimezone: true }),
@@ -112,7 +120,7 @@ export const events = pgTable(
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
   },
   (t) => [
-    check('events_guest_photo_limit_check', sql`${t.guestPhotoLimit} IS NULL OR ${t.guestPhotoLimit} IN (10, 24, 36, 50, 20, 40, 60)`),
+    check('events_guest_photo_limit_check', sql`${t.guestPhotoLimit} IS NULL OR ${t.guestPhotoLimit} IN (10, 24, 36, 50, 75, 100, 150, 200, 300, 20, 40, 60)`),
     check('events_joiner_check', sql`${t.joiner} IN ('&', 'and', '+')`),
   ],
 );
@@ -251,6 +259,24 @@ export const shotRefillRequests = pgTable(
     uniqueIndex('refill_open_uidx').on(t.eventId, t.userId).where(sql`${t.status} = 'pending'`),
     index('refill_event_status_idx').on(t.eventId, t.status),
   ],
+);
+
+/**
+ * Someone who tried to join while the event's guest list was full, so the host can be told.
+ * One row per person; cleared when they get in, and for the whole event when its limits change.
+ */
+export const eventTurnedAway = pgTable(
+  'event_turned_away',
+  {
+    eventId: uuid('event_id')
+      .notNull()
+      .references(() => events.id),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.eventId, t.userId] })],
 );
 
 /**

@@ -10,7 +10,7 @@ import { router, useIsFocused } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Aperture, ArrowUpRight, Camera, CloudUpload, Film, Images, Mic, SwitchCamera, Zap, ZapOff } from 'lucide-react-native';
 import { memo, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, View, type GestureResponderEvent } from 'react-native';
+import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import Animated, { Easing, interpolate, useAnimatedStyle, useSharedValue, withDelay, withSequence, withTiming } from 'react-native-reanimated';
@@ -38,6 +38,10 @@ const SHOT_HOLD_MS = 1500;
 const SHOT_FADE_MS = 800;
 /** How soft the shot goes as it dissolves ("Blur away"). */
 const SHOT_BLUR = 24;
+/** A capture that hasn't come back by now never will: the camera is restarted so the shutter works again. */
+const CAPTURE_TIMEOUT_MS = 8000;
+/** A camera that isn't ready after this long gets a visible "tap to try again", never a dead shutter. */
+const START_TIMEOUT_MS = 3500;
 
 const TYPE_BY_EXT: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', heic: 'image/heic', heif: 'image/heif', png: 'image/png', webp: 'image/webp' };
 
@@ -114,7 +118,11 @@ export default function CameraScreen() {
   const [facing, setFacing] = useState<CameraType>('back');
   const [ready, setReady] = useState(false);
   const [area, setArea] = useState<{ width: number; height: number } | null>(null);
-  const [busy, setBusy] = useState(false);
+  /** Bumped to remount the camera after a stall or a stuck capture. */
+  const [camKey, setCamKey] = useState(0);
+  const [stalled, setStalled] = useState(false);
+  /** Videos and voice notes being checked and saved into the queue: shown, and never blocking the shutter. */
+  const [saving, setSaving] = useState(0);
   const [mode, setMode] = useState<MediaKind>('photo');
   // Video recording: when it started, and a clock that ticks while it runs.
   const [recStart, setRecStart] = useState<number | null>(null);
@@ -168,6 +176,35 @@ export default function CameraScreen() {
   const shut = phase !== 'open' && !recording;
   // "That's a wrap" for whichever allowance this mode uses; the other modes may still have some.
   const out = Boolean(event) && (mode === 'photo' ? outOfShots : (mode === 'video' ? videoLeft : voiceLeft) < MIN_CLIP_MS);
+  // Exactly when the live camera is on screen (see the viewfinder below).
+  const cameraOn = granted && (focused || recStart !== null) && !out && !shut && mode !== 'voice';
+
+  // Each time the camera goes away it has to say it's ready again before the shutter fires.
+  const [readyFor, setReadyFor] = useState({ on: cameraOn, key: camKey });
+  if (readyFor.on !== cameraOn || readyFor.key !== camKey) {
+    setReadyFor({ on: cameraOn, key: camKey });
+    setReady(false);
+    setStalled(false);
+  }
+  useEffect(() => {
+    if (!cameraOn || ready) return;
+    const t = setTimeout(() => setStalled(true), START_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [cameraOn, ready, camKey]);
+
+  /** A fresh camera: for a stall, a stuck capture, or a camera iOS took away while the app was in the background. */
+  function restartCamera() {
+    shooting.current = false;
+    setCamKey((k) => k + 1);
+  }
+
+  // Back from the background with a capture still hanging: it will never come back.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && shooting.current) restartCamera();
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     if (recStart === null) return;
@@ -191,7 +228,8 @@ export default function CameraScreen() {
   /** Straight into the upload queue as soon as it's taken, like a camera-roll pick: no preview step. */
   async function keep(shot: Shot) {
     if (!id) return;
-    setBusy(true);
+    const slow = shot.kind !== 'photo';
+    if (slow) setSaving((n) => n + 1);
     try {
       await enqueuePhoto({
         eventId: id,
@@ -217,15 +255,21 @@ export default function CameraScreen() {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert(shot.kind === 'video' ? 'This video can’t be shared' : 'This photo can’t be shared', err.message);
       } else {
-        Alert.alert("Couldn't save the photo", err instanceof Error ? err.message : 'Please try again.');
+        Alert.alert(`Couldn't save the ${shot.kind === 'voice' ? 'voice note' : shot.kind}`, err instanceof Error ? err.message : 'Please try again.');
       }
     } finally {
-      setBusy(false);
+      if (slow) setSaving((n) => n - 1);
     }
   }
 
   /** The shutter: a photo, start / stop a video, or start / stop a voice note. */
   function press() {
+    if (mode !== 'voice' && !granted) return void enableCamera();
+    // A shutter that looks dead is the worst kind of bug: say what's happening instead.
+    if (mode !== 'voice' && !ready && recStart === null) {
+      if (stalled) return restartCamera();
+      return toast('The camera is still starting');
+    }
     if (mode === 'video') return void toggleVideo();
     if (mode === 'voice') return void toggleVoice();
     void shoot();
@@ -306,14 +350,26 @@ export default function CameraScreen() {
   }, [voice.recording]);
 
   async function shoot() {
-    if (!camera.current || !id || shooting.current || busy || outOfShots) return;
+    if (!camera.current || !id || shooting.current || outOfShots) return;
     shooting.current = true;
-    setBusy(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stuck = false;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     flash.set(withSequence(withTiming(0.85, { duration: 40 }), withTiming(0, { duration: 260 })));
     try {
       // quality 1 = the camera's full-quality capture; we never recompress it after this.
-      const pic = await camera.current.takePictureAsync({ quality: 1, exif: true });
+      const capture = camera.current.takePictureAsync({ quality: 1, exif: true });
+      const pic = await Promise.race([
+        capture,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            stuck = true;
+            // If it does turn up later, it's not kept: they've been told to take it again.
+            capture.then((late) => discardTemp(late.uri)).catch(() => undefined);
+            reject(new Error('stuck'));
+          }, CAPTURE_TIMEOUT_MS);
+        }),
+      ]);
       showShot(pic.uri);
       setDeveloping((n) => n + 1);
       void keep({ uri: pic.uri, kind: 'photo', contentType: 'image/jpeg', width: pic.width, height: pic.height, takenAt: new Date().toISOString() }).finally(() => {
@@ -322,10 +378,15 @@ export default function CameraScreen() {
         setTimeout(() => discardTemp(pic.uri), SHOT_HOLD_MS + SHOT_FADE_MS + 500);
       });
     } catch (err) {
-      Alert.alert("Couldn't take the photo", err instanceof Error ? err.message : 'Please try again.');
+      if (stuck) {
+        restartCamera();
+        toast('The camera got stuck, so we restarted it. Take the photo again');
+      } else {
+        Alert.alert("Couldn't take the photo", err instanceof Error ? err.message : 'Please try again.');
+      }
     } finally {
+      clearTimeout(timer);
       shooting.current = false;
-      setBusy(false);
     }
   }
 
@@ -493,7 +554,7 @@ export default function CameraScreen() {
   // The live camera: Photo and Video modes, while there's something left to take.
   // A video being recorded keeps its camera even if you switch tabs: unmounting it would lose the clip.
   const filming = recStart !== null;
-  const live = granted && (focused || filming) && !out && !shut && mode !== 'voice';
+  const live = cameraOn;
   const elapsed = recStart !== null ? Math.max(0, now - recStart) : 0;
   // iPhone only: the back lenses this phone has, as 0.5× / 1× / Tele buttons.
   const lensChips =
@@ -613,6 +674,7 @@ export default function CameraScreen() {
             <VoicePanel recording={voice.recording} elapsedMs={voice.elapsedMs} leftMs={voiceLeft} />
           ) : granted && (focused || filming) ? (
             <CameraView
+              key={camKey}
               ref={camera}
               style={StyleSheet.absoluteFill}
               mode={mode === 'video' ? 'video' : 'picture'}
@@ -691,6 +753,21 @@ export default function CameraScreen() {
               )}
             </View>
           )}
+          {live && stalled && !ready && (
+            <Pressable accessibilityRole="button" accessibilityHint="Restarts the camera" onPress={restartCamera} style={[StyleSheet.absoluteFill, styles.idle]}>
+              <View style={styles.lens}>
+                <Camera size={25} color={SAGE} strokeWidth={icon.stroke} />
+              </View>
+              <Text variant="caption" align="center" style={styles.wrapText}>
+                The camera didn{'’'}t start. Another app may be using it.
+              </Text>
+              <View style={styles.enable}>
+                <Text variant="label" style={styles.light}>
+                  Tap to try again
+                </Text>
+              </View>
+            </Pressable>
+          )}
           <ShotPreview shot={justTaken} />
           <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flash, flashStyle]} />
         </View>
@@ -728,9 +805,10 @@ export default function CameraScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={mode === 'photo' ? 'Take photo' : recording ? 'Stop recording' : mode === 'video' ? 'Record video' : 'Record a voice note'}
-          disabled={busy || out || shut || (mode !== 'voice' && (!granted || !ready))}
+          // Only off when the viewfinder says why (the roll is done, or the camera is closed).
+          disabled={out || shut}
           onPress={press}
-          style={({ pressed }) => [styles.shutter, (out || shut || (mode !== 'voice' && (!granted || !ready))) && { opacity: 0.4 }, pressed && { transform: [{ scale: 0.94 }] }]}>
+          style={({ pressed }) => [styles.shutter, (out || shut || (mode !== 'voice' && (!granted || (!ready && recStart === null)))) && { opacity: 0.4 }, pressed && { transform: [{ scale: 0.94 }] }]}>
           {mode === 'photo' ? (
             <View style={styles.shutterInner} />
           ) : (
@@ -749,7 +827,14 @@ export default function CameraScreen() {
         )}
       </View>
       <View style={styles.footnote}>
-        {queue.pending > 0 ? (
+        {saving > 0 ? (
+          <View style={styles.row}>
+            <CloudUpload size={14} color={SAGE} />
+            <Text variant="caption" style={styles.noteText}>
+              Saving your clip… you can keep shooting
+            </Text>
+          </View>
+        ) : queue.pending > 0 ? (
           <View style={styles.row}>
             <CloudUpload size={14} color={SAGE} />
             <Text variant="caption" style={styles.noteText}>

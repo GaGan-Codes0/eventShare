@@ -1,13 +1,12 @@
 import { PLAN_IDS, PLANS, upgradePriceInr, type Plan, type PlanId } from '@eventshare/shared';
-import { Check } from 'lucide-react-native';
+import { Building2, Check } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
 
 import { Button, LoadingState, Text } from '@/components/ui';
 import { toast } from '@/components/toast';
-import { SUPPORT_EMAIL } from '@/constants/links';
 import { screenPadding, space } from '@/constants/theme';
-import { planOf, rupees, shortDate } from '@/features/events/plan';
+import { contactForCustomPackage, CUSTOM_PACKAGE_FOR, packageName, planOf, rupees, shortDate } from '@/features/events/plan';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { buyPlan, paymentsEnabled, pendingUpgrade, setPendingUpgrade, storePrices, syncStorePurchases } from '@/features/purchases/store';
 import { ApiRequestError } from '@/services/api/client';
@@ -15,6 +14,14 @@ import { useChangePlan, useMe, useRestorePlan } from '@/services/api/hooks';
 import { makeStyles, useTheme } from '@/theme';
 
 const secs = (ms: number) => `${Math.round(ms / 1000)}-second`;
+
+/** What a custom package can add: agreed with Klickers, so no prices here. */
+const CUSTOM_FEATURES = [
+  `More than ${PLANS.branded.maxGuests} guests`,
+  'Up to 300 photos per guest',
+  'More photographers and photos',
+  'Several days or venues',
+];
 
 /** What each package gives, in the order hosts compare them. */
 function features(p: Plan): string[] {
@@ -164,8 +171,8 @@ export default function Plans() {
         <Text variant="eyebrow">Packages</Text>
         <Text variant="h2">One payment per event</Text>
         <Text color="muted">
-          Guests and photographers always join free. {event.name} is on {current.name}: {event.guestCount} of {current.maxGuests} guests, gallery
-          open until {shortDate(event.accessEndsAt)}.
+          Guests and photographers always join free. {event.name} is on {packageName(event)}: {event.guestCount} of {current.maxGuests} guests,
+          gallery open until {shortDate(event.accessEndsAt)}.
         </Text>
       </View>
 
@@ -189,7 +196,7 @@ export default function Plans() {
             ))}
             {isCurrent ? (
               <Text variant="label" color="muted" style={styles.status}>
-                Your package
+                {event.customPackage ? 'Your package, raised by your custom package below' : 'Your package'}
               </Text>
             ) : below ? null : (
               <Button
@@ -214,9 +221,38 @@ export default function Plans() {
           onPress={() => void restorePurchases()}
         />
       )}
-      <Text variant="caption" color="muted" style={styles.foot}>
-        More than 300 guests or several venues? Write to {SUPPORT_EMAIL} for a custom package.
-      </Text>
+
+      {/* Past the biggest package: agreed with Klickers for large or company events. No prices or payment in the app. */}
+      <View style={[styles.card, event.customPackage && styles.cardCurrent]}>
+        <View style={styles.cardHead}>
+          <Text style={styles.name}>Custom package</Text>
+          <Building2 size={18} color={colors.ink} />
+        </View>
+        <Text variant="caption" color="muted">
+          {event.customPackage ? 'Set up for this event by Klickers.' : `${CUSTOM_PACKAGE_FOR}. Tell us what you need and we'll set it up for this event.`}
+        </Text>
+        {(event.customPackage
+          ? [
+              `${current.maxGuests.toLocaleString('en-IN')} guests, up to ${current.maxGuestShots} photos each`,
+              `${current.photographers} photographer${current.photographers === 1 ? '' : 's'}: ${current.photographerPhotos.toLocaleString('en-IN')} photos and ${current.photographerVideos} video${current.photographerVideos === 1 ? '' : 's'}`,
+              `Gallery open until ${shortDate(event.accessEndsAt)}`,
+            ]
+          : CUSTOM_FEATURES
+        ).map((f) => (
+          <View key={f} style={styles.feature}>
+            <Check size={15} color={colors.accent} />
+            <Text variant="caption" style={styles.flex}>
+              {f}
+            </Text>
+          </View>
+        ))}
+        <Button
+          label={event.customPackage ? 'Ask for a change' : 'Contact us'}
+          variant="secondary"
+          fullWidth
+          onPress={() => contactForCustomPackage(event)}
+        />
+      </View>
     </ScrollView>
   );
 }
@@ -234,5 +270,4 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
   price: { fontFamily: fonts.serif, fontSize: 22, lineHeight: 26, color: colors.ink },
   feature: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
   status: { marginTop: space.xs },
-  foot: { textAlign: 'center', marginTop: space.sm },
 }));

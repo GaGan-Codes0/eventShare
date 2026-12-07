@@ -22,7 +22,7 @@ import { toast } from '@/components/toast';
 import { Button, initialsOf, LoadingState, Text, TextField } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { HostHeader } from '@/features/events/event-header';
-import { planOf } from '@/features/events/plan';
+import { explainLocked, packageName, planOf } from '@/features/events/plan';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useCancelPhotographerInvite, useDecideRefill, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
@@ -71,6 +71,8 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const pool = plan.photographerPhotos.toLocaleString('en-IN');
   const full = taken >= slots;
   const moreSlots = upgradesFrom(event.plan).find((p) => p.photographers > slots);
+  /** Every slot is taken: says so, with the way to more (a bigger package, or a custom one). */
+  const noSlots = () => explainLocked(`More than ${slots} photographer${slots === 1 ? '' : 's'}`, moreSlots ?? null, event);
 
   function answer(request: RefillRequest, allow: boolean) {
     decide.mutate(
@@ -85,7 +87,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
   function sendInvite() {
     const parsed = invitePhotographerSchema.safeParse(form);
     if (!parsed.success) return toast('Add a name and a valid email');
-    if (full) return toast(moreSlots ? `No photographer slots left. ${moreSlots.name} gives you ${moreSlots.photographers}.` : 'All photographer slots are taken');
+    if (full) return noSlots();
     invite.mutate(parsed.data, {
       onSuccess: (res) => {
         setPicking(false);
@@ -117,7 +119,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const limit = event.guestPhotoLimit;
 
   function promote(m: Member) {
-    if (full) return toast(moreSlots ? `No photographer slots left. ${moreSlots.name} gives you ${moreSlots.photographers}.` : 'All photographer slots are taken');
+    if (full) return noSlots();
     setRole.mutate(
       { userId: m.userId, role: 'photographer' },
       {
@@ -197,7 +199,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
             <Text variant="eyebrow">Asking for more shots · {refills.data?.length}</Text>
             {event.guestPhotoLimit !== null && (
               <Text variant="caption" color="muted">
-                A top-up adds half of each guest’s {event.guestPhotoLimit} shots: up to {refillShotsFor(event.guestPhotoLimit)} more. {plan.name} allows up to{' '}
+                A top-up adds half of each guest’s {event.guestPhotoLimit} shots: up to {refillShotsFor(event.guestPhotoLimit)} more. {packageName(event)} allows up to{' '}
                 {plan.maxGuestShots} shots per guest.
               </Text>
             )}
@@ -425,7 +427,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
                   <Text variant="body">Make designated photographer</Text>
                   <Text variant="caption" color="muted">
                     {full
-                      ? `No slots left. Remove one first${moreSlots ? `, or upgrade to ${moreSlots.name}` : ''}.`
+                      ? `No slots left. Remove one first, or ${moreSlots ? `upgrade to ${moreSlots.name}` : 'ask us about a custom package'}.`
                       : `Shares ${pool} uploads, with a badge on every shot`}
                   </Text>
                 </View>
