@@ -33,7 +33,7 @@ Copy the printed public key (`-----BEGIN PUBLIC KEY-----` … `-----END PUBLIC K
 2. **Key management → Key groups → Create key group.** Name `eventshare-links`, add that public key.
 3. **Policies → Origin request → Create origin request policy.** Name `eventshare-download-name`.
    Headers: None. Cookies: None. **Query strings: Include specified → `response-content-disposition`**.
-   (This passes the download file name, e.g. "Tanya & Paul - all photos.zip", on to S3.)
+   (This passes the download file name, e.g. "Bride & Groom - all photos.zip", on to S3.)
 4. **Distributions → Create distribution.**
    - Pricing: **pay-as-you-go** (the always-free 1 TB applies to it), not a flat-rate plan.
    - Origin: the photos bucket the server uses (`grep S3_BUCKET /opt/eventshare/.env` on the server;

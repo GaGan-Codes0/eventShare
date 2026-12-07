@@ -119,7 +119,7 @@ export type EventRole = (typeof EVENT_ROLES)[number];
 export const EVENT_TYPES = ['wedding', 'corporate', 'birthday', 'other'] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
-/** A wedding is named after the couple, joined by one of these: "Tanya & Paul". */
+/** A wedding is named after the couple, joined by one of these: "Bride & Groom". */
 export const NAME_JOINERS = ['&', 'and', '+'] as const;
 export type NameJoiner = (typeof NAME_JOINERS)[number];
 

@@ -567,7 +567,7 @@ function PhotoFrameSection({
         <>
           <Field
             value={message}
-            placeholder="A message, e.g. Tanya & Paul · 12.12.2026"
+            placeholder="A message, e.g. Bride & Groom · 12.12.2026"
             autoCapitalize="sentences"
             maxLength={FRAME_MESSAGE_MAX}
             onChange={setMessage}

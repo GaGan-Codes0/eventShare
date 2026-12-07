@@ -264,10 +264,10 @@ export default function CreateEvent() {
             {wedding ? (
               <View style={styles.pair}>
                 <Labeled label="First name" style={styles.flex}>
-                  <Input value={w.partner1} onChange={(partner1) => set({ partner1 })} placeholder="Tanya" />
+                  <Input value={w.partner1} onChange={(partner1) => set({ partner1 })} placeholder="Bride" />
                 </Labeled>
                 <Labeled label="Second name" style={styles.flex}>
-                  <Input value={w.partner2} onChange={(partner2) => set({ partner2 })} placeholder="Paul" />
+                  <Input value={w.partner2} onChange={(partner2) => set({ partner2 })} placeholder="Groom" />
                 </Labeled>
               </View>
             ) : (

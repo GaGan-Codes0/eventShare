@@ -6,8 +6,8 @@ import { MailService } from './mail.service.js';
 const invite = {
   to: 'ravi@example.com',
   name: 'Ravi Kumar',
-  hostName: 'Tanya',
-  eventName: 'Tanya & Paul',
+  hostName: 'Bride',
+  eventName: 'Bride & Groom',
   eventKind: 'the wedding of',
   joinCode: '482916',
   dateLabel: '12 Dec',
@@ -36,11 +36,11 @@ describe('MailService', () => {
     const body = JSON.parse(req.body as string) as { from: string; to: string[]; subject: string; text: string; html: string };
     expect(body.from).toBe('Klickers <invites@klyra.in>');
     expect(body.to).toEqual(['ravi@example.com']);
-    expect(body.subject).toBe('Tanya invited you to shoot Tanya & Paul');
+    expect(body.subject).toBe('Bride invited you to shoot Bride & Groom');
     expect(body.text).toContain('Get the Klickers app.');
     expect(body.text).toContain('482 916');
     expect(body.html).toContain('Open in Klickers');
-    expect(body.html).toContain('Tanya &amp; Paul');
+    expect(body.html).toContain('Bride &amp; Groom');
     expect(`${body.text}${body.html}`).not.toContain('eventShare');
   });
 

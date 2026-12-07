@@ -306,15 +306,15 @@ describe('core flow (e2e)', () => {
       ((await http().get(`/events/${eventId}/photos?filter=${filter}`).set(as(user)).expect(200)).body.items as { id: string }[]).map((p) => p.id);
 
     // A wedding is named after the couple; without both names it's refused.
-    await http().post('/events').set(as(h)).send({ type: 'wedding', partner1: 'Tanya' }).expect(400);
+    await http().post('/events').set(as(h)).send({ type: 'wedding', partner1: 'Bride' }).expect(400);
     const created = await http()
       .post('/events')
       .set(as(h))
-      .send({ type: 'wedding', partner1: 'Tanya', partner2: 'Paul', tagline: 'Shoot everything.', prompts: ['The first look'] })
+      .send({ type: 'wedding', partner1: 'Bride', partner2: 'Groom', tagline: 'Shoot everything.', prompts: ['The first look'] })
       .expect(201);
     eventId = created.body.id;
     expect(created.body).toMatchObject({
-      name: 'Tanya & Paul',
+      name: 'Bride & Groom',
       type: 'wedding',
       joiner: '&',
       plan: 'free',
@@ -329,7 +329,7 @@ describe('core flow (e2e)', () => {
       prompts: ['The first look'],
     });
     const renamed = await http().patch(`/events/${eventId}`).set(as(h)).send({ joiner: 'and', filter: 'golden' }).expect(200);
-    expect(renamed.body).toMatchObject({ name: 'Tanya and Paul', filter: 'golden' });
+    expect(renamed.body).toMatchObject({ name: 'Bride and Groom', filter: 'golden' });
     await http().post('/join').set(as(g1)).send({ code: created.body.joinCode }).expect(201);
     await http().post('/join').set(as(g2)).send({ code: created.body.joinCode }).expect(201);
 
@@ -401,7 +401,7 @@ describe('core flow (e2e)', () => {
     const full = await http().patch(`/events/${eventId}/members/${ids[3]}`).set(as(h)).send({ role: 'photographer' }).expect(409);
     expect(full.body.code).toBe('PHOTOGRAPHER_SLOTS_FULL');
     const preview = await http().get(`/join/${created.body.joinCode}`).set(as(`late2${run}`)).expect(200);
-    expect(preview.body).toMatchObject({ name: 'Tanya and Paul', type: 'wedding', tagline: 'Shoot everything.', guestPhotoLimit: 50 });
+    expect(preview.body).toMatchObject({ name: 'Bride and Groom', type: 'wedding', tagline: 'Shoot everything.', guestPhotoLimit: 50 });
     expect(preview.body.photographers).toHaveLength(3);
     expect(await album(g2, 'photographers')).toEqual([]);
     expect(await album(g2, 'guests')).toEqual(expect.arrayContaining([waiting, own]));

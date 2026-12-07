@@ -42,8 +42,8 @@ describe('StorageService download links', () => {
 
   it('carries the download file name for S3 to send back, inside the signature', async () => {
     const storage = new StorageService(cfEnv, noRedis);
-    const link = await storage.presignDownload('archives/e1/a1.zip', 'Tanya & Paul - all photos.zip');
-    expect(new URL(link).searchParams.get('response-content-disposition')).toBe('attachment; filename="Tanya & Paul - all photos.zip"');
+    const link = await storage.presignDownload('archives/e1/a1.zip', 'Bride & Groom - all photos.zip');
+    expect(new URL(link).searchParams.get('response-content-disposition')).toBe('attachment; filename="Bride & Groom - all photos.zip"');
     expect(verifyCloudFront(link, publicKey)).toBe(true);
     // Tampering with the name breaks the signature.
     expect(verifyCloudFront(link.replace('all%20photos', 'other'), publicKey)).toBe(false);

@@ -15,7 +15,7 @@ function initials(name: string) {
 
 /**
  * The line above the event's name on an invite. A wedding is named after the couple, so it
- * reads "the wedding of Tanya & Paul" rather than being "invited to" two people.
+ * reads "the wedding of Bride & Groom" rather than being "invited to" two people.
  */
 export function inviteLine(type: EventType) {
   return type === 'wedding' ? 'You’re invited to the wedding of' : 'You’re invited to';
@@ -23,7 +23,7 @@ export function inviteLine(type: EventType) {
 
 type Named = Pick<EventIdentity, 'name' | 'type' | 'partner1' | 'partner2' | 'joiner' | 'organizer'>;
 
-/** "T&P" for a wedding, else the name's initials. Stands in for a logo. */
+/** "B&G" for a wedding, else the name's initials. Stands in for a logo. */
 export function monogram(e: Named) {
   if (e.type === 'wedding' && e.partner1 && e.partner2) {
     return `${e.partner1[0]}${e.joiner === 'and' ? '&' : e.joiner}${e.partner2[0]}`.toUpperCase();
@@ -49,7 +49,7 @@ export function shortDate(iso: string | null) {
   return toDate(iso)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) ?? '';
 }
 
-/** The disposable-camera stamp on photos: "T&P · 04.11.26". */
+/** The disposable-camera stamp on photos: "B&G · 04.11.26". */
 export function stampText(e: Named, iso: string | null) {
   const d = toDate(iso) ?? new Date();
   const date = [d.getDate(), d.getMonth() + 1, d.getFullYear() % 100].map((n) => String(n).padStart(2, '0')).join('.');

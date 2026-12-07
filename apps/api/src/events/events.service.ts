@@ -102,7 +102,7 @@ export function accessEndsAt(event: Pick<EventRow, 'plan' | 'customLimits' | 'st
   return new Date(from.getTime() + limitsOf(event).accessDays * 24 * 60 * 60_000);
 }
 
-/** "Tanya & Paul" for a wedding with both names, else the title. */
+/** "Bride & Groom" for a wedding with both names, else the title. */
 export function displayName(e: Pick<EventRow, 'type' | 'name' | 'partner1' | 'partner2' | 'joiner'>) {
   return e.type === 'wedding' && e.partner1 && e.partner2 ? `${e.partner1} ${e.joiner} ${e.partner2}` : e.name;
 }
