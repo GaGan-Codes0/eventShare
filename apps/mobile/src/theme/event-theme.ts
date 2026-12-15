@@ -3,7 +3,7 @@
  * colour, a heading font and a poster frame. The server stores only those choices (EventTheme);
  * the full palette is built here.
  */
-import type { EventTheme, FontPairing, PosterFrame, ThemePreset } from '@eventshare/shared';
+import type { EventTheme, FontPairing, OwnColors, PosterFrame, ThemePreset } from '@eventshare/shared';
 
 import { colors, fonts, typeScale, type Fonts, type Palette, type TypeScale } from '@/constants/theme';
 
@@ -84,6 +84,33 @@ export const PRESETS: Record<ThemePreset, Look & { name: string }> = {
 };
 
 export const isDarkLook = (preset: ThemePreset) => luminance(PRESETS[preset].bg) < 0.2;
+
+/**
+ * A preset with the host's own colours in it. A page colour of their own brings its card, line
+ * and tint colours with it; text that wouldn't read on the page is moved until it does.
+ */
+export function lookWith(preset: ThemePreset, own: OwnColors | null): Look {
+  const base = PRESETS[preset];
+  if (!own || (!own.background && !own.text)) return base;
+  const bg = own.background ?? base.bg;
+  const dark = luminance(bg) < 0.2;
+  const ink = readableOn(own.text ?? (own.background ? (dark ? '#F2EDDE' : '#1C1C1A') : base.ink), bg);
+  if (!own.background) return { ...base, ink, muted: mix(ink, bg, 0.45) };
+  const accent = own.accent ?? base.accent;
+  return {
+    bg,
+    surface: dark ? mix(bg, '#FFFFFF', 0.06) : mix(bg, '#FFFFFF', 0.6),
+    ink,
+    muted: mix(ink, bg, 0.45),
+    line: mix(bg, ink, 0.12),
+    soft: mix(bg, accent, 0.14),
+    accent: base.accent,
+    on: base.on,
+  };
+}
+
+/** Whether a look with these colours is a dark one. */
+export const isDarkWith = (preset: ThemePreset, own: OwnColors | null) => luminance(lookWith(preset, own).bg) < 0.2;
 
 /** Every colour the app uses, from a look and an optional accent of the host's own. */
 function paletteFrom(look: Look, accentOverride: string | null): Palette {
@@ -168,20 +195,22 @@ export const POSTER_FRAME_LABEL: Record<PosterFrame, string> = {
 // ---------- themes ----------
 
 /** eventShare's own choices, as a theme the host can start from. */
-export const DEFAULT_EVENT_THEME: EventTheme = { preset: 'sage', accent: null, fonts: 'classic', frame: 'none' };
+export const DEFAULT_EVENT_THEME: EventTheme = { preset: 'sage', accent: null, background: null, text: null, fonts: 'classic', frame: 'none' };
 
 const built = new Map<string, Theme>();
 
 /** The theme to draw an event with. Same choices, same object, so styles are built once. */
 export function themeFor(theme: EventTheme | null | undefined): Theme {
   if (!theme) return defaultTheme;
-  const key = `${theme.preset}|${theme.accent ?? ''}|${theme.fonts}|${theme.frame}`;
+  const own = { accent: theme.accent ?? null, background: theme.background ?? null, text: theme.text ?? null };
+  const key = `${theme.preset}|${own.accent ?? ''}|${own.background ?? ''}|${own.text ?? ''}|${theme.fonts}|${theme.frame}`;
   let t = built.get(key);
   if (!t) {
     const set = FONT_SETS[theme.fonts];
-    // Sage with no accent of its own is exactly eventShare's look.
-    const palette = theme.preset === 'sage' && !theme.accent ? colors : paletteFrom(PRESETS[theme.preset], theme.accent);
-    t = createTheme(palette, set.fonts, theme.frame, set.scale, isDarkLook(theme.preset));
+    // Sage with no colours of its own is exactly eventShare's look.
+    const plain = theme.preset === 'sage' && !own.accent && !own.background && !own.text;
+    const palette = plain ? colors : paletteFrom(lookWith(theme.preset, own), own.accent);
+    t = createTheme(palette, set.fonts, theme.frame, set.scale, isDarkWith(theme.preset, own));
     built.set(key, t);
   }
   return t;

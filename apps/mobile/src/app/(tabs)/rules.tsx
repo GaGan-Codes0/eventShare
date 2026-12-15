@@ -8,7 +8,7 @@ import {
   type GuestPhotoLimit,
   type UpdateEventInput,
 } from '@eventshare/shared';
-import { Aperture, CalendarClock, Download, ImagePlus, Lock, ScanFace, ShieldCheck, type LucideIcon } from 'lucide-react-native';
+import { Aperture, CalendarClock, Download, ImagePlus, Lock, ScanFace, ShieldCheck, UserCheck, type LucideIcon } from 'lucide-react-native';
 import { Alert, Pressable, ScrollView, Switch, View } from 'react-native';
 
 import { toast } from '@/components/toast';
@@ -94,6 +94,13 @@ function RulesBody({ event }: { event: EventDetail }) {
       on: event.findMyPhotos,
       change: (on) => ({ findMyPhotos: on }),
     },
+    {
+      title: 'Approve new guests',
+      caption: 'Anyone who types the code waits for you to let them in, from People. Your invite link and QR code still get guests straight in.',
+      icon: UserCheck,
+      on: event.approveGuests,
+      change: (on) => ({ approveGuests: on }),
+    },
   ];
 
   return (
@@ -174,7 +181,7 @@ function RulesBody({ event }: { event: EventDetail }) {
         <Text variant="bodyStrong" style={styles.section}>
           When guests see the album
         </Text>
-        <RevealOptions value={event.revealMode} onChange={(mode) => save({ revealMode: mode, albumOpensAt: opensAt(mode, event.startsAt) })} />
+        <RevealOptions value={event.revealMode} onChange={(mode) => save({ revealMode: mode, albumOpensAt: opensAt(mode, event) })} />
 
         <Text variant="bodyStrong" style={styles.section}>
           Rules

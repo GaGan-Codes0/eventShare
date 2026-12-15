@@ -1,4 +1,6 @@
-import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type CustomLimits, type EventTheme, type FrameTemplate } from '@eventshare/shared';
+import { randomBytes } from 'node:crypto';
+
+import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type CustomLimits, type EventTheme, type FrameTemplate, type SavedColors } from '@eventshare/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -57,6 +59,8 @@ export const users = pgTable('users', {
   /** Login tokens issued before this moment are refused (set when the password is reset). */
   sessionsValidAfter: timestamp('sessions_valid_after', { withTimezone: true }),
   avatarUrl: text('avatar_url'),
+  /** Colours of their own they've used on events, newest first, offered on their other events. */
+  savedColors: jsonb('saved_colors').$type<SavedColors[]>().notNull().default([]),
   ...timestamps,
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
 });
@@ -89,8 +93,15 @@ export const events = pgTable(
     locationLat: doublePrecision('location_lat'),
     locationLng: doublePrecision('location_lng'),
     startsAt: timestamp('starts_at', { withTimezone: true }),
-    /** One code per event, shared as a link and a QR. Host can rotate it. */
+    /** The last day (midday, like startsAt) of an event over several days; null for one day. */
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    /** The 6-digit code people type. Host can rotate it (with the invite token). */
     joinCode: text('join_code').notNull().unique(),
+    /** The secret in invite links and QR codes: can't be guessed, unlike the 6 digits. */
+    inviteToken: text('invite_token')
+      .notNull()
+      .unique()
+      .$defaultFn(() => randomBytes(16).toString('hex')),
     coverPhotoId: uuid('cover_photo_id'),
     /**
      * How many photos each guest may upload: 10, 24, 36 or 50 (75 to 300 on a custom package); null
@@ -108,6 +119,8 @@ export const events = pgTable(
     /** Until then guests see only their own photos. Null: open now. */
     albumOpensAt: timestamp('album_opens_at', { withTimezone: true }),
     requireReview: boolean('require_review').notNull().default(false),
+    /** People who type the code wait for the host's OK; invite links, QR codes and invited photographers don't. */
+    approveGuests: boolean('approve_guests').notNull().default(false),
     allowDownloads: boolean('allow_downloads').notNull().default(true),
     allowLibraryUploads: boolean('allow_library_uploads').notNull().default(true),
     dateStamp: boolean('date_stamp').notNull().default(true),
@@ -274,6 +287,23 @@ export const shotRefillRequests = pgTable(
  * Someone who tried to join while the event's guest list was full, so the host can be told.
  * One row per person; cleared when they get in, and for the whole event when its limits change.
  */
+/** People who typed the code of an event that approves new guests, waiting (or turned down). */
+export const eventJoinRequests = pgTable(
+  'event_join_requests',
+  {
+    eventId: uuid('event_id')
+      .notNull()
+      .references(() => events.id),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The host said no: asking again doesn't reach them. */
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.eventId, t.userId] })],
+);
+
 export const eventTurnedAway = pgTable(
   'event_turned_away',
   {

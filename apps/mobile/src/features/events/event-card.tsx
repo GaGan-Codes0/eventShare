@@ -8,7 +8,7 @@ import { radius, space } from '@/constants/theme';
 import { makeStyles, useTheme } from '@/theme';
 import { plural } from '@/utils/format';
 
-import { monogram, shortDate, TYPE_LABEL } from './identity';
+import { monogram, shortDates, TYPE_LABEL } from './identity';
 import { PlanTag } from './plan';
 import { ROLE_LABEL } from './roles';
 
@@ -37,10 +37,10 @@ export function EventBadge({ event, size }: { event: BadgeEvent; size: number })
 export function EventCard({ event, onPress }: { event: EventSummary; onPress: () => void }) {
   const { colors, frame } = useTheme();
   const styles = useStyles();
-  const closed = shootingPhase('host', event.startsAt) === 'closed';
+  const closed = shootingPhase('host', event) === 'closed';
   const live = event.memberCount > 1 && !closed;
   const meta = [
-    shortDate(event.startsAt),
+    shortDates(event),
     plural(event.photoCount, 'photo'),
     plural(event.guestCount, 'guest'),
     ROLE_LABEL[event.role],

@@ -652,7 +652,7 @@ export default function CameraScreen() {
                 <Text style={[styles.wrapTitle, styles.wrapItalic]}>{phase === 'closed' ? 'wrap.' : 'time.'}</Text>
               </Text>
               <Text variant="caption" align="center" style={styles.wrapText}>
-                {phase === 'closed' ? 'The camera closed 48 hours after the event day. Thank you for shooting.' : `The camera opens on ${longDate(event?.startsAt ?? null)}.`}
+                {phase === 'closed' ? `The camera closed 48 hours after the ${event?.endsAt ? 'last day' : 'event day'}. Thank you for shooting.` : `The camera opens on ${longDate(event?.startsAt ?? null)}.`}
               </Text>
               {phase === 'closed' && <Button label="See the album" onPress={() => router.navigate('/(tabs)/album')} />}
             </View>

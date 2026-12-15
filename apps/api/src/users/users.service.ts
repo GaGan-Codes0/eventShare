@@ -52,6 +52,14 @@ export class UsersService {
   toDto(u: typeof users.$inferSelect): User {
     const emailHidden = isHiddenEmail(u.email);
     const email = u.contactEmail ?? (emailHidden ? null : u.email);
-    return { id: u.id, name: u.name, email, avatarUrl: u.avatarUrl, emailHidden, needsProfile: !email || u.name === UNNAMED || !u.name.trim() };
+    return {
+      id: u.id,
+      name: u.name,
+      email,
+      avatarUrl: u.avatarUrl,
+      emailHidden,
+      needsProfile: !email || u.name === UNNAMED || !u.name.trim(),
+      savedColors: u.savedColors ?? [],
+    };
   }
 }

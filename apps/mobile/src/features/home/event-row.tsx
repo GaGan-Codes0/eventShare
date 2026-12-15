@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react-native';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Text } from '@/components/ui';
-import { monogram, shortDate } from '@/features/events/identity';
+import { monogram, shortDates } from '@/features/events/identity';
 import { PlanTag } from '@/features/events/plan';
 import { stableSource } from '@/features/gallery/stable-image';
 import { plural } from '@/utils/format';
@@ -58,7 +58,7 @@ function Row({ event, onPress }: { event: EventSummary; onPress: () => void }) {
           </View>
           {host && <PlanTag event={event} />}
           <Text variant="caption" style={styles.date}>
-            {shortDate(event.startsAt)}
+            {shortDates(event)}
           </Text>
         </View>
         {/* The name in the event's own font and size (20 at its scale). */}

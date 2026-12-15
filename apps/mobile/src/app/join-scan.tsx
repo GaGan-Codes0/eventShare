@@ -15,8 +15,12 @@ import { makeStyles } from '@/theme';
 
 /** The code in a scanned invite: our klickers.app/j/ link, an older eventshare://join?code= one, or the bare code. */
 export function codeFromScan(data: string): string | null {
-  const fromLink = /^https:\/\/(?:www\.)?klickers\.app\/j\/(\d+)\/?$/i.exec(data.trim())?.[1] ?? /[?&]code=([A-Za-z0-9-]+)/.exec(data)?.[1];
-  const code = (fromLink ?? data).replace(/[\s-]/g, '');
+  const text = data.trim();
+  // Invite QR codes: klickers.app/j/<token>?code=482913. The token wins; the digits are for older builds.
+  const token = /^https:\/\/(?:www\.)?klickers\.app\/j\/([0-9a-f]{32})\/?(?:[?#]|$)/i.exec(text)?.[1];
+  if (token) return token.toLowerCase();
+  const fromLink = /^https:\/\/(?:www\.)?klickers\.app\/j\/(\d+)\/?$/i.exec(text)?.[1] ?? /[?&]code=([A-Za-z0-9-]+)/.exec(text)?.[1];
+  const code = (fromLink ?? text).replace(/[\s-]/g, '');
   return code.length === JOIN_CODE_LENGTH && /^\d+$/.test(code) ? code : null;
 }
 

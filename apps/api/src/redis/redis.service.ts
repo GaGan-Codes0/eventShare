@@ -63,6 +63,21 @@ export class RedisService implements OnApplicationShutdown {
     });
   }
 
+  /** Adds one to a counter that goes away `ttlSeconds` after its first count. Null when Redis is down. */
+  async countUp(key: string, ttlSeconds: number): Promise<number | null> {
+    return this.attempt(async (r) => {
+      const n = await r.incr(key);
+      if (n === 1) await r.expire(key, ttlSeconds);
+      return n;
+    });
+  }
+
+  /** A counter's value (0 when it's gone, or Redis is down). */
+  async getCount(key: string): Promise<number> {
+    const raw = await this.attempt((r) => r.get(key));
+    return raw ? Number(raw) : 0;
+  }
+
   async hgetall(key: string): Promise<Record<string, string> | null> {
     return this.attempt((r) => r.hgetall(key));
   }

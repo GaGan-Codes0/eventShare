@@ -12,7 +12,7 @@ import { toast } from '@/components/toast';
 import { Button, LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
-import { longDate } from '@/features/events/identity';
+import { longDates } from '@/features/events/identity';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useRotateCode } from '@/services/api/hooks';
 import { makeStyles, ThemeProvider, useCurrentEventTheme, useEventLook, useTheme } from '@/theme';
@@ -32,7 +32,7 @@ function Invite() {
   const [printing, setPrinting] = useState(false);
   if (!event) return <LoadingState />;
 
-  const link = joinLink(event.joinCode);
+  const link = joinLink(event);
 
   function share() {
     if (!event) return;
@@ -103,7 +103,7 @@ function TableCard({ cardRef, event, link }: { cardRef: RefObject<ComponentRef<t
       </Text>
       {event.startsAt && (
         <Text variant="caption" color="muted">
-          {longDate(event.startsAt)}
+          {longDates(event)}
         </Text>
       )}
       <View style={styles.qr}>

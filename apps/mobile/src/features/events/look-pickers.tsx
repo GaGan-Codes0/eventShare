@@ -2,33 +2,59 @@ import {
   FONT_PAIRINGS,
   PHOTO_FILTERS,
   POSTER_FRAMES,
+  sameColors,
   THEME_ACCENTS,
+  THEME_BACKGROUNDS,
   THEME_PRESETS,
+  THEME_TEXTS,
   type FontPairing,
+  type OwnColors,
   type PhotoFilter,
   type PosterFrame,
   type RevealMode,
+  type SavedColors,
   type ThemePreset,
 } from '@eventshare/shared';
-import { Check } from 'lucide-react-native';
+import { Check, Lock } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Segmented, Text } from '@/components/ui';
 import { icon, radius, space } from '@/constants/theme';
 import { FILTER_LABEL, FilteredImage, useLookSample } from '@/features/gallery/photo-filters';
-import { FONT_PAIRING_LABEL, headingFont, headingScale, makeStyles, POSTER_FRAME_LABEL, PRESETS, useTheme } from '@/theme';
+import { FONT_PAIRING_LABEL, headingFont, headingScale, lookWith, makeStyles, onColor, POSTER_FRAME_LABEL, PRESETS, useTheme } from '@/theme';
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 
-/** The six looks as small cards: three dots of the look's colours and its name. */
-export function ThemeGrid({ value, onChange }: { value: ThemePreset; onChange: (preset: ThemePreset) => void }) {
+/**
+ * The six looks as small cards: three dots of the look's colours and its name. After them, the
+ * host's own colours from their other events; `savedLocked` when this event's package doesn't
+ * include own colours (they still show, with a lock, and `onPickSaved` explains or unlocks).
+ */
+export function ThemeGrid({
+  value,
+  own,
+  saved,
+  savedLocked,
+  onChange,
+  onPickSaved,
+}: {
+  value: ThemePreset;
+  /** The event's own colours, if it has some: a saved set matching them shows as picked. */
+  own?: OwnColors | null;
+  saved?: SavedColors[];
+  savedLocked?: boolean;
+  onChange: (preset: ThemePreset) => void;
+  onPickSaved?: (colors: OwnColors) => void;
+}) {
+  const { colors } = useTheme();
   const styles = useStyles();
+  const sets = (saved ?? []).filter((c, i, all) => all.findIndex((o) => sameColors(o, c)) === i);
   return (
     <View style={styles.grid}>
       {THEME_PRESETS.map((p) => {
         const look = PRESETS[p];
-        const selected = value === p;
+        const selected = value === p && !own;
         return (
           <Pressable
             key={p}
@@ -44,6 +70,35 @@ export function ThemeGrid({ value, onChange }: { value: ThemePreset; onChange: (
             </View>
             <Text variant="caption" style={{ color: look.ink }}>
               {look.name}
+            </Text>
+          </Pressable>
+        );
+      })}
+      {sets.map((c, i) => {
+        const look = lookWith(value, c);
+        const accent = c.accent ?? look.accent;
+        const selected = !savedLocked && !!own && sameColors(own, c);
+        const name = sets.length > 1 ? `Your colours ${i + 1}` : 'Your colours';
+        return (
+          <Pressable
+            key={`${c.accent}${c.background}${c.text}`}
+            accessibilityRole={savedLocked ? 'button' : 'radio'}
+            accessibilityState={{ selected }}
+            accessibilityLabel={savedLocked ? `${name}: needs a paid package` : name}
+            onPress={() => onPickSaved?.(c)}
+            style={[styles.option, styles.third, { backgroundColor: look.bg }, selected && styles.optionOn, savedLocked && styles.optionLocked]}>
+            <View style={styles.dots}>
+              {[accent, look.soft, look.ink].map((d, j) => (
+                <View key={j} style={[styles.dot, { backgroundColor: d }]} />
+              ))}
+              {savedLocked && (
+                <View style={styles.dotLock}>
+                  <Lock size={11} color={colors.muted} />
+                </View>
+              )}
+            </View>
+            <Text variant="caption" numberOfLines={1} style={{ color: look.ink }}>
+              {name}
             </Text>
           </Pressable>
         );
@@ -87,10 +142,11 @@ export const REVEALS: { value: RevealMode; label: string; caption: string }[] = 
   { value: 'morning', label: 'Next morning, 9 AM', caption: 'Like collecting prints from the lab.' },
 ];
 
-/** When the album opens, in this phone's local time: the end of the event's day, or 9 AM the next day. */
-export function opensAt(mode: RevealMode, startsAt: string | null): string | null {
+/** When the album opens, in this phone's local time: the end of the event's (last) day, or 9 AM the next day. */
+export function opensAt(mode: RevealMode, days: { startsAt: string | null; endsAt?: string | null }): string | null {
   if (mode === 'live') return null;
-  const day = startsAt ? new Date(startsAt) : new Date();
+  const last = days.endsAt ?? days.startsAt;
+  const day = last ? new Date(last) : new Date();
   const at = new Date(day.getFullYear(), day.getMonth(), day.getDate());
   if (mode === 'after') {
     at.setHours(23, 59, 0, 0);
@@ -129,51 +185,98 @@ export function RevealOptions({ value, onChange }: { value: RevealMode; onChange
   );
 }
 
+type Slot = keyof OwnColors;
+
+const SLOTS: { key: Slot; label: string; options: readonly string[] }[] = [
+  { key: 'accent', label: 'Accent', options: THEME_ACCENTS },
+  { key: 'background', label: 'Background', options: THEME_BACKGROUNDS },
+  { key: 'text', label: 'Text', options: THEME_TEXTS },
+];
+
+/** The colour a slot has when the host hasn't set one: the theme's own. */
+function themeColor(preset: ThemePreset, slot: Slot) {
+  const look = PRESETS[preset];
+  return slot === 'accent' ? look.accent : slot === 'background' ? look.bg : look.ink;
+}
+
 /**
- * The theme's own colour (null), the eight accents and "your own colour". The typed colour is
- * applied once it's a full #RRGGBB.
+ * The host's own colours: Accent, Background and Text side by side. Tapping one opens its colours
+ * and a field for any colour code; a picked colour shows its code in the field, and a typed code
+ * is applied once it's a full #RRGGBB. The first swatch is the theme's own colour.
  */
-export function AccentPicker({ preset, value, onChange }: { preset: ThemePreset; value: string | null; onChange: (accent: string | null) => void }) {
+export function ColorPicker({ preset, value, onChange }: { preset: ThemePreset; value: OwnColors; onChange: (colors: OwnColors) => void }) {
   const { colors, fonts } = useTheme();
   const styles = useStyles();
-  const [hex, setHex] = useState(value ?? '');
-  // A swatch or reset from outside the field (or another screen) shows in it too.
-  const [last, setLast] = useState(value);
-  if (value !== last) {
-    setLast(value);
-    setHex(value ?? '');
+  const [slot, setSlot] = useState<Slot>('accent');
+  const current = value[slot];
+  const [hex, setHex] = useState(current ?? '');
+  // A swatch, another slot or a change from elsewhere shows in the field too.
+  const [last, setLast] = useState(`${slot}${current}`);
+  if (`${slot}${current}` !== last) {
+    setLast(`${slot}${current}`);
+    setHex(current ?? '');
   }
+  const set = (c: string | null) => onChange({ ...value, [slot]: c });
   function type(text: string) {
     const v = text.startsWith('#') ? text : `#${text}`;
     setHex(v);
-    if (HEX.test(v)) onChange(v.toUpperCase());
+    if (HEX.test(v)) set(v.toUpperCase());
   }
+  const { label, options } = SLOTS.find((s) => s.key === slot)!;
+  const own = themeColor(preset, slot);
+  // Text that wouldn't read on the page is shown as it will be drawn.
+  const drawnText = lookWith(preset, value).ink;
+  const adjusted = slot === 'text' && value.text && drawnText !== value.text ? drawnText : null;
   return (
     <View style={styles.accent}>
-      <Text variant="label" style={[styles.accentLabel, { color: colors.accent }]}>
-        Accent
-      </Text>
+      <View style={styles.slots}>
+        {SLOTS.map((s) => {
+          const on = s.key === slot;
+          const c = value[s.key] ?? themeColor(preset, s.key);
+          return (
+            <Pressable
+              key={s.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`${s.label}: ${value[s.key] ?? 'the theme’s own'}`}
+              onPress={() => setSlot(s.key)}
+              style={[styles.slot, on && styles.slotOn]}>
+              <View style={[styles.slotDot, { backgroundColor: c }]} />
+              <View style={styles.flex}>
+                <Text variant="caption" style={{ fontFamily: fonts.sansSemiBold, color: colors.ink }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+                  {s.label}
+                </Text>
+                <Text variant="caption" color="muted" numberOfLines={1} style={{ fontFamily: fonts.mono, fontSize: 11 }}>
+                  {value[s.key] ?? 'Theme’s'}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
       <View style={styles.swatches}>
-        {[null, ...THEME_ACCENTS].map((c) => {
+        {[null, ...options].map((c) => {
           // First, and picked until another is: the colour the theme comes with.
-          const selected = value === c;
+          const selected = current === c;
+          const fill = c ?? own;
           return (
             <Pressable
               key={c ?? 'theme'}
               accessibilityRole="radio"
               accessibilityState={{ selected }}
-              accessibilityLabel={c ? `Accent ${c}` : 'The theme’s own colour'}
-              onPress={() => onChange(c)}
+              accessibilityLabel={c ? `${label} ${c}` : `The theme’s own ${label.toLowerCase()}`}
+              onPress={() => set(c)}
               style={[styles.ring, selected && styles.ringOn]}>
-              <View style={[styles.swatch, { backgroundColor: c ?? PRESETS[preset].accent }]}>{selected && <Check size={icon.sm} color={colors.white} />}</View>
+              <View style={[styles.swatch, { backgroundColor: fill }]}>{selected && <Check size={icon.sm} color={onColor(fill)} />}</View>
             </Pressable>
           );
         })}
       </View>
       <TextInput
+        accessibilityLabel={`${label} colour code`}
         value={hex}
         onChangeText={type}
-        placeholder="Or your own colour, e.g. #A2475E"
+        placeholder={`${label} code, e.g. ${own}`}
         placeholderTextColor={colors.subtle}
         autoCapitalize="characters"
         autoCorrect={false}
@@ -181,6 +284,11 @@ export function AccentPicker({ preset, value, onChange }: { preset: ThemePreset;
         returnKeyType="done"
         style={[styles.field, { fontFamily: fonts.sans, color: colors.ink }]}
       />
+      {adjusted && (
+        <Text variant="caption" color="muted">
+          Shown as {adjusted} so it reads on the page.
+        </Text>
+      )}
     </View>
   );
 }
@@ -230,12 +338,15 @@ export function LookPicker({ value, sample, onChange }: { value: PhotoFilter; sa
 
 const useStyles = makeStyles(({ colors }) => ({
   accent: { gap: space.sm + 2 },
-  accentLabel: { marginTop: space.xs },
   // All nine on one line, as big as the screen allows.
   swatches: { flexDirection: 'row', gap: 2 },
   ring: { flex: 1, maxWidth: 40, aspectRatio: 1, padding: 2, borderRadius: radius.full, borderWidth: 2, borderColor: 'transparent' },
   ringOn: { borderColor: colors.ink },
-  swatch: { flex: 1, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
+  swatch: { flex: 1, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.lineStrong },
+  slots: { flexDirection: 'row', gap: space.xs + 2 },
+  slot: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: space.sm, paddingHorizontal: 7, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
+  slotOn: { borderWidth: 2, borderColor: colors.primary },
+  slotDot: { width: 18, height: 18, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.lineStrong },
   field: { height: 46, paddingHorizontal: 14, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, fontSize: 15 },
   grid4: { flexDirection: 'row', gap: space.sm },
   quarter: { flex: 1, gap: 6 },
@@ -247,6 +358,8 @@ const useStyles = makeStyles(({ colors }) => ({
   third: { flexGrow: 1, flexBasis: '30%' },
   option: { borderRadius: 14, padding: space.sm + 2, gap: 6, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
   optionOn: { borderWidth: 2, borderColor: colors.primary },
+  optionLocked: { borderStyle: 'dashed', borderColor: colors.lineStrong },
+  dotLock: { marginLeft: 'auto', alignSelf: 'center' },
   dots: { flexDirection: 'row', gap: 3 },
   dot: { width: 18, height: 18, borderRadius: 9 },
   group: { borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' },

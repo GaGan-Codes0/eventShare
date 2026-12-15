@@ -14,6 +14,7 @@ const row = (over: Partial<Row>): Row => ({
   passwordHash: null,
   sessionsValidAfter: null,
   avatarUrl: null,
+  savedColors: [],
   createdAt: new Date(),
   deletedAt: null,
   ...over,

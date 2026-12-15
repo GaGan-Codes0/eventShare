@@ -8,7 +8,7 @@ import { radius, screenPadding, space } from '@/constants/theme';
 import { GuestHeader } from '@/features/events/event-header';
 import { useShootingPhase } from '@/features/events/shooting-window';
 import { openVenue } from '@/features/events/directions';
-import { hostShort, longDate } from '@/features/events/identity';
+import { hostShort, longDate, longDates } from '@/features/events/identity';
 import { NoEventYet } from '@/features/events/no-event';
 import { RefillAction } from '@/features/events/refill-action';
 import { useCurrentEvent } from '@/features/events/use-current-event';
@@ -66,7 +66,7 @@ export default function EventHome() {
           <View style={styles.heroText}>
             {event.startsAt && (
               <Text variant="eyebrow" style={styles.heroEyebrow}>
-                {longDate(event.startsAt)}
+                {longDates(event)}
               </Text>
             )}
             <Text variant="display" style={styles.heroName}>
@@ -145,7 +145,7 @@ export default function EventHome() {
             </Pressable>
           ) : (
             <Text variant="caption" color="muted" align="center">
-              {phase === 'closed' ? 'The camera closed 48 hours after the event day.' : `The camera opens on ${longDate(event.startsAt)}.`}
+              {phase === 'closed' ? `The camera closed 48 hours after the ${event.endsAt ? 'last day' : 'event day'}.` : `The camera opens on ${longDate(event.startsAt)}.`}
             </Text>
           )}
         </View>

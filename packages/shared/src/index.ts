@@ -46,6 +46,8 @@ export type User = {
   emailHidden: boolean;
   /** No name or reachable email yet: the app offers the profile screen once after sign-in (skippable). */
   needsProfile: boolean;
+  /** Colours of their own they've used on their events, newest first (for their other events). */
+  savedColors: SavedColors[];
 };
 
 /** Edit profile: the name everyone sees, and (when the sign-in email is hidden) an email to reach them at. */
@@ -173,8 +175,10 @@ export type Plan = {
   photographerVideos: number;
   /** How long the gallery stays open, counted from the event day. */
   accessDays: number;
-  /** Own accent colour and font pairing (ready-made themes are in every package). */
+  /** Own name font (ready-made themes are in every package). */
   customLook: boolean;
+  /** Own accent, background and text colours, saved to the host's profile for their other events. */
+  customColors: boolean;
   /** Download everything as a ZIP of originals. */
   downloadAll: boolean;
   /** Logo, photo frames and approving photos before they show. */
@@ -196,6 +200,7 @@ export const PLANS: Record<PlanId, Plan> = {
     photographerVideos: 1,
     accessDays: 7,
     customLook: false,
+    customColors: false,
     downloadAll: false,
     branding: false,
   },
@@ -212,6 +217,7 @@ export const PLANS: Record<PlanId, Plan> = {
     photographerVideos: 5,
     accessDays: 90,
     customLook: false,
+    customColors: true,
     downloadAll: false,
     branding: false,
   },
@@ -228,6 +234,7 @@ export const PLANS: Record<PlanId, Plan> = {
     photographerVideos: 30,
     accessDays: 365,
     customLook: true,
+    customColors: true,
     downloadAll: true,
     branding: false,
   },
@@ -244,6 +251,7 @@ export const PLANS: Record<PlanId, Plan> = {
     photographerVideos: 50,
     accessDays: 365,
     customLook: true,
+    customColors: true,
     downloadAll: true,
     branding: true,
   },
@@ -255,7 +263,7 @@ export function upgradesFrom(plan: PlanId): Plan[] {
 }
 
 /** The cheapest package that has this feature. */
-export function planWith(feature: 'customLook' | 'downloadAll' | 'branding'): Plan {
+export function planWith(feature: 'customLook' | 'customColors' | 'downloadAll' | 'branding'): Plan {
   return PLAN_IDS.map((id) => PLANS[id]).find((p) => p[feature])!;
 }
 
@@ -342,27 +350,60 @@ export const SHOOTING_HOURS_AFTER_EVENT_DAY = 48;
 /** A shot taken in time but stuck on a phone with no signal can still arrive this long after closing. */
 export const LATE_UPLOAD_GRACE_MS = 24 * HOUR_MS;
 
+/** The longest an event can run, first day to last. */
+export const MAX_EVENT_DAYS = 14;
+const DAY_MS = 24 * HOUR_MS;
+
 /**
- * When shooting is possible: all of the event day and the 48 hours after it. An event's date is
- * stored as midday on that day in the host's own time zone, so midnight is 12 hours either side.
- * An event with no date has no window.
+ * An event's days. Each is stored as midday on that day in the host's own time zone, so midnight
+ * is 12 hours either side. No `endsAt` (or the same day) is a one-day event.
  */
-export function shootingWindow(startsAt: string | Date | null): { opensAt: number; closesAt: number } | null {
-  if (!startsAt) return null;
-  const midday = new Date(startsAt).getTime();
-  return { opensAt: midday - 12 * HOUR_MS, closesAt: midday + (12 + SHOOTING_HOURS_AFTER_EVENT_DAY) * HOUR_MS };
+export type EventDays = { startsAt: string | Date | null; endsAt?: string | Date | null };
+
+/** How many days the event runs, first and last included. */
+export function eventDayCount({ startsAt, endsAt }: EventDays): number {
+  if (!startsAt || !endsAt) return 1;
+  return Math.max(1, Math.round((new Date(endsAt).getTime() - new Date(startsAt).getTime()) / DAY_MS) + 1);
 }
 
-/** The event's day is over where the host is. Events are made for, and moved to, today or later. */
-export function eventDayOver(startsAt: string | Date, now = Date.now()): boolean {
-  return now >= new Date(startsAt).getTime() + 12 * HOUR_MS;
+/** The event's last day (its only day for a one-day event). */
+export const lastDayOf = ({ startsAt, endsAt }: EventDays) => endsAt ?? startsAt;
+
+/**
+ * When shooting is possible: from the start of the first day to 48 hours after the last ends.
+ * An event with no date has no window.
+ */
+export function shootingWindow(days: EventDays): { opensAt: number; closesAt: number } | null {
+  if (!days.startsAt) return null;
+  const first = new Date(days.startsAt).getTime();
+  const last = new Date(lastDayOf(days)!).getTime();
+  return { opensAt: first - 12 * HOUR_MS, closesAt: last + (12 + SHOOTING_HOURS_AFTER_EVENT_DAY) * HOUR_MS };
+}
+
+/** This day (stored as its midday) is over where the host is. Events are made for, and moved to, today or later. */
+export function dayOver(day: string | Date, now = Date.now()): boolean {
+  return now >= new Date(day).getTime() + 12 * HOUR_MS;
+}
+
+/** The event's last day is over. */
+export function eventDayOver(days: EventDays & { startsAt: string | Date }, now = Date.now()): boolean {
+  return dayOver(lastDayOf(days)!, now);
+}
+
+/** What's wrong with these days, if anything: the last before the first, or too many. */
+export function eventDaysProblem({ startsAt, endsAt }: EventDays): string | null {
+  if (!endsAt) return null;
+  if (!startsAt) return 'Pick the first day too';
+  if (new Date(endsAt).getTime() < new Date(startsAt).getTime()) return 'The last day can’t be before the first';
+  if (eventDayCount({ startsAt, endsAt }) > MAX_EVENT_DAYS) return `An event can run up to ${MAX_EVENT_DAYS} days`;
+  return null;
 }
 
 export type ShootingPhase = 'early' | 'open' | 'closed';
 
-/** Guests wait for the event day; hosts and photographers can shoot before it. Nobody can after. */
-export function shootingPhase(role: EventRole, startsAt: string | Date | null, now = Date.now()): ShootingPhase {
-  const window = shootingWindow(startsAt);
+/** Guests wait for the first day; hosts and photographers can shoot before it. Nobody can after. */
+export function shootingPhase(role: EventRole, days: EventDays, now = Date.now()): ShootingPhase {
+  const window = shootingWindow(days);
   if (!window) return 'open';
   if (now >= window.closesAt) return 'closed';
   return role === 'member' && now < window.opensAt ? 'early' : 'open';
@@ -394,6 +435,10 @@ export type ThemePreset = (typeof THEME_PRESETS)[number];
 
 /** Accent colours offered with every theme; the host can also type their own. */
 export const THEME_ACCENTS = ['#385447', '#A3455A', '#C4521A', '#B8862F', '#1F4FD1', '#5B4A9E', '#0E7A70', '#2A2A2A'] as const;
+/** Page colours offered for your own colours: light ones first, then dark. */
+export const THEME_BACKGROUNDS = ['#FFFFFF', '#FAF9F5', '#FBF5F3', '#FFF8EC', '#F4F6F9', '#11151E', '#101210', '#000000'] as const;
+/** Text colours offered for your own colours. Text too light or dark for the page is adjusted until it reads. */
+export const THEME_TEXTS = ['#141414', '#273C32', '#3D2428', '#3B2413', '#0E1A2C', '#F2EDDE', '#EDF0E8', '#FFFFFF'] as const;
 
 /** Heading fonts. Body text is always DM Sans. */
 export const FONT_PAIRINGS = ['classic', 'romantic', 'script', 'editorial', 'modern', 'bold'] as const;
@@ -403,21 +448,41 @@ export type FontPairing = (typeof FONT_PAIRINGS)[number];
 export const POSTER_FRAMES = ['none', 'line', 'double', 'polaroid'] as const;
 export type PosterFrame = (typeof POSTER_FRAMES)[number];
 
+const hexColor = z
+  .string()
+  .regex(/^#[0-9A-Fa-f]{6}$/, 'Use a colour like #385447')
+  .transform((c) => c.toUpperCase());
+
 /**
- * An event's look, chosen by the host: a preset, optionally with its own accent colour (buttons
- * and highlights), a heading font and a poster frame. The app builds the full palette.
+ * An event's look, chosen by the host: a preset, optionally their own colours (accent for buttons
+ * and highlights, page background, text), a heading font and a poster frame. The app builds the
+ * full palette. Null colours are the preset's own.
  */
 export const eventThemeSchema = z.object({
   preset: z.enum(THEME_PRESETS),
-  accent: z
-    .string()
-    .regex(/^#[0-9A-Fa-f]{6}$/, 'Use a colour like #385447')
-    .transform((c) => c.toUpperCase())
-    .nullable(),
+  accent: hexColor.nullable(),
+  background: hexColor.nullable().optional(),
+  text: hexColor.nullable().optional(),
   fonts: z.enum(FONT_PAIRINGS),
   frame: z.enum(POSTER_FRAMES),
 });
 export type EventTheme = z.infer<typeof eventThemeSchema>;
+
+/** A host's own colours. Null is the preset's own. */
+export type OwnColors = { accent: string | null; background: string | null; text: string | null };
+/** Own colours saved to the host's profile: the latest of each event they used some on. */
+export type SavedColors = OwnColors & { eventId: string | null };
+/** How many sets of their own colours a host keeps; the oldest goes first. */
+export const MAX_SAVED_COLORS = 6;
+
+/** The theme's own colours of the host's, if it has any. */
+export function ownColorsOf(theme: EventTheme | null | undefined): OwnColors | null {
+  if (!theme) return null;
+  const c = { accent: theme.accent ?? null, background: theme.background ?? null, text: theme.text ?? null };
+  return c.accent || c.background || c.text ? c : null;
+}
+
+export const sameColors = (a: OwnColors, b: OwnColors) => a.accent === b.accent && a.background === b.background && a.text === b.text;
 
 /**
  * Ready-made frames for saved photos, so a host without a designer can have one: a style, a
@@ -497,6 +562,8 @@ export const createEventSchema = z
     /** The venue's map point, when it was picked from a map search. */
     place: eventPlaceSchema.nullable().optional(),
     startsAt: z.iso.datetime().optional(),
+    /** The last day of an event that runs over several days. */
+    endsAt: z.iso.datetime().nullable().optional(),
     guestPhotoLimit: guestPhotoLimit.optional(),
     revealMode: z.enum(REVEAL_MODES).optional(),
     /** When the album opens for guests; the phone works it out from the reveal mode in local time. */
@@ -511,6 +578,8 @@ export const createEventSchema = z
     } else if (!v.name || v.name.length < 2) {
       ctx.addIssue({ code: 'custom', path: ['name'], message: 'Give your event a name' });
     }
+    const days = eventDaysProblem({ startsAt: v.startsAt ?? null, endsAt: v.endsAt });
+    if (days) ctx.addIssue({ code: 'custom', path: ['endsAt'], message: days });
   });
 /** What the app sends. */
 export type CreateEventInput = z.input<typeof createEventSchema>;
@@ -533,11 +602,15 @@ export const updateEventSchema = z
      */
     place: eventPlaceSchema.nullable(),
     startsAt: z.iso.datetime().nullable(),
+    /** The last day; null makes it a one-day event. */
+    endsAt: z.iso.datetime().nullable(),
     guestPhotoLimit,
     revealMode: z.enum(REVEAL_MODES),
     albumOpensAt: z.iso.datetime().nullable(),
     /** Guest photos wait for the host's OK before others see them. Photographers skip the queue. */
     requireReview: z.boolean(),
+    /** People who type the code wait for the host's OK. The invite link and QR code still let people straight in. */
+    approveGuests: z.boolean(),
     /** Guests can save photos to their phone. The host always can, and everyone can save their own. */
     allowDownloads: z.boolean(),
     /** Guests can add photos from their camera roll (photographers always can). */
@@ -621,13 +694,20 @@ export type InvitePhotographerResult = { status: 'invited'; invite: Photographer
 export const JOIN_CODE_ALPHABET = '0123456789';
 export const JOIN_CODE_LENGTH = 6;
 
+/** An event's secret invite token, in its links and QR codes: 32 hex characters, so it can't be guessed. */
+export const INVITE_TOKEN = /^[0-9a-f]{32}$/;
+
+/** What opens an invite: the 6-digit code people type, or the invite token from a link or QR code. */
 export const joinEventSchema = z.object({
   code: z
     .string()
     .trim()
-    .transform((s) => s.replace(/[\s-]/g, ''))
-    .pipe(z.string().regex(/^\d{6}$/, 'Codes are 6 digits')),
+    .transform((s) => s.replace(/[\s-]/g, '').toLowerCase())
+    .pipe(z.string().refine((c) => /^\d{6}$/.test(c) || INVITE_TOKEN.test(c), 'Codes are 6 digits')),
 });
+
+/** Typing codes that match no event stops for a while after this many in an hour (scanning still works). */
+export const WRONG_CODES_PER_HOUR = 10;
 export type JoinEventInput = z.infer<typeof joinEventSchema>;
 
 /** Who and what an event is: shown on posters, the invite and the join preview. */
@@ -644,6 +724,8 @@ export type EventIdentity = {
   /** Where the venue is exactly, when the host picked it from a map search. */
   place: EventPlace | null;
   startsAt: string | null;
+  /** The last day, for an event over several days; null for one day. */
+  endsAt: string | null;
   theme: EventTheme | null;
   posterUrl: string | null;
   logoUrl: string | null;
@@ -677,6 +759,8 @@ export type EventRules = {
   dateStamp: boolean;
   /** "Find my photos" is on for this event. */
   findMyPhotos: boolean;
+  /** People who type the code wait for the host to let them in (links, QR codes and invited photographers don't). */
+  approveGuests: boolean;
   /** You've opted in with a selfie (always false while findMyPhotos is off). */
   hasFaceProfile: boolean;
   filter: PhotoFilter;
@@ -727,6 +811,8 @@ export type EventSummary = EventIdentity &
      * (0 for others). Starts again from 0 when the limits change.
      */
     turnedAway: number;
+    /** Host: people waiting for the host to let them in (0 for others). */
+    joinRequestCount: number;
     /** Guests in the event (not the host or photographers), counted against the package. */
     guestCount: number;
     memberCount: number;
@@ -747,6 +833,8 @@ export type EventSummary = EventIdentity &
 export type EventDetail = EventSummary & {
   /** Present for every member: anyone in the event can invite others. */
   joinCode: string;
+  /** The secret in invite links and QR codes (see INVITE_TOKEN). Missing from servers older than it. */
+  inviteToken?: string;
   ownerId: string;
   createdAt: string;
 };
@@ -766,7 +854,17 @@ export type EventPreview = EventIdentity & {
    * shots are kept either way). Null when they aren't; missing from servers older than this field.
    */
   membership?: { eventId: string; role: EventRole } | null;
+  /**
+   * Joining this way needs the host's OK (they turned on approving new guests and this was a typed
+   * code), and where the ask stands: not yet asked, waiting, or turned down.
+   */
+  approval?: 'ask' | 'waiting' | 'declined' | null;
 };
+
+/** Host: someone who typed the code and is waiting to be let in. */
+export type JoinRequest = { userId: string; name: string; avatarUrl: string | null; requestedAt: string };
+export const answerJoinRequestSchema = z.object({ approve: z.boolean() });
+export type AnswerJoinRequestInput = z.infer<typeof answerJoinRequestSchema>;
 
 export type Member = {
   userId: string;
@@ -932,6 +1030,9 @@ export type ApiError = { statusCode: number; message: string; code?: ApiErrorCod
 
 /** Machine-readable reasons the app reacts to (instead of matching on message text). */
 export type ApiErrorCode =
+  | 'APPROVAL_PENDING'
+  | 'JOIN_DECLINED'
+  | 'TOO_MANY_WRONG_CODES'
   | 'PHOTO_LIMIT_REACHED'
   | 'VIDEO_LIMIT_REACHED'
   | 'VOICE_LIMIT_REACHED'

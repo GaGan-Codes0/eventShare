@@ -122,7 +122,7 @@ export default function Unlock() {
       ) : (
         <>
           <Text variant="h2">
-            {what} comes with {needs.name}
+            {what} {/colours$/i.test(what) ? 'come' : 'comes'} with {needs.name}
           </Text>
           <Text color="muted">
             Upgrade {event.name} to use it{apply ? ', and we’ll switch it on straight away' : ''}. One payment for this event; guests keep everything

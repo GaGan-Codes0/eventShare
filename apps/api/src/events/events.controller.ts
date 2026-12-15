@@ -1,5 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import {
+  answerJoinRequestSchema,
+  type AnswerJoinRequestInput,
   changePlanSchema,
   createEventImageUploadSchema,
   createEventSchema,
@@ -183,12 +185,29 @@ export class EventsController {
     return this.events.rotateCode(id, user.id);
   }
 
+  @Get('events/:id/join-requests')
+  joinRequests(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.events.joinRequests(id, user.id);
+  }
+
+  @Post('events/:id/join-requests/:userId')
+  @HttpCode(204)
+  answerJoinRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body(new ZodPipe(answerJoinRequestSchema)) body: AnswerJoinRequestInput,
+  ) {
+    return this.events.answerJoinRequest(id, user.id, userId, body.approve);
+  }
+
   @Get('join/:code')
   @UseGuards(ThrottlerGuard)
   @Throttle(JOIN_CODE_LIMIT)
   preview(@CurrentUser() user: AuthUser, @Param('code') code: string) {
     const parsed = joinEventSchema.safeParse({ code });
     if (!parsed.success) throw new BadRequestException('Codes are 6 digits');
+    // (Invite tokens from links and QR codes parse here too.)
     return this.events.preview(parsed.data.code, user.id);
   }
 

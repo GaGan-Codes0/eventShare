@@ -18,6 +18,7 @@ import {
   LATE_UPLOAD_GRACE_MS,
   shootingPhase,
   shootingWindow,
+  type EventDays,
   type EventRole,
   type MediaKind,
   type Page,
@@ -133,7 +134,7 @@ export class PhotosService implements OnModuleInit {
     if (row && row.eventId !== eventId) throw new ConflictException('Upload id already used for another event');
 
     if (!row) {
-      this.requireShootingOpen(event.startsAt, role, input.takenAt);
+      this.requireShootingOpen(event, role, input.takenAt);
       const id = crypto.randomUUID();
       const base = `events/${eventId}/photos/${id}`;
       // A new photo takes one slot of the uploader's allowance, a video or voice note its length
@@ -204,15 +205,15 @@ export class PhotosService implements OnModuleInit {
 
   /** One signed link per piece. A retry keeps the same upload, so finished pieces stay finished. */
   /** New shots only: a photo whose upload already began can always finish. */
-  private requireShootingOpen(startsAt: Date | null, role: EventRole, takenAt: string | undefined) {
-    const phase = shootingPhase(role, startsAt);
+  private requireShootingOpen(days: EventDays, role: EventRole, takenAt: string | undefined) {
+    const phase = shootingPhase(role, days);
     if (phase === 'open') return;
     if (phase === 'early') throw forbidden('SHOOTING_NOT_OPEN', 'The camera opens on the day of the event');
     // Taken before closing on a phone that had no signal: it still gets in, for a while.
-    const closesAt = shootingWindow(startsAt)!.closesAt;
+    const closesAt = shootingWindow(days)!.closesAt;
     const takenInTime = takenAt !== undefined && new Date(takenAt).getTime() < closesAt;
     if (!takenInTime || Date.now() > closesAt + LATE_UPLOAD_GRACE_MS) {
-      throw forbidden('SHOOTING_CLOSED', 'The camera closed 48 hours after the event day');
+      throw forbidden('SHOOTING_CLOSED', 'The camera closed 48 hours after the event');
     }
   }
 

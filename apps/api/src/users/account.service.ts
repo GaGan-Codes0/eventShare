@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventArchives, eventMembers, events, eventTurnedAway, faceProfiles, photoFaces, photoLikes, photoReports, photos, userBlocks, users } from '../db/schema.js';
+import { eventArchives, eventJoinRequests, eventMembers, events, eventTurnedAway, faceProfiles, photoFaces, photoLikes, photoReports, photos, userBlocks, users } from '../db/schema.js';
 import { StorageService } from '../storage/storage.service.js';
 
 /**
@@ -47,6 +47,7 @@ export class AccountService {
       await tx.delete(userBlocks).where(or(eq(userBlocks.blockerId, userId), eq(userBlocks.blockedId, userId)));
       await tx.delete(faceProfiles).where(eq(faceProfiles.userId, userId));
       await tx.delete(eventTurnedAway).where(eq(eventTurnedAway.userId, userId));
+      await tx.delete(eventJoinRequests).where(eq(eventJoinRequests.userId, userId));
 
       let archiveKeys: string[] = [];
       if (hostedIds.length) {

@@ -1,9 +1,9 @@
 import {
   GUEST_PHOTO_LIMITS,
+  PLAN_IDS,
   PLANS,
   planWith,
   upgradesFrom,
-  CUSTOM_GUEST_PHOTO_LIMITS,
   type CreateEventInput,
   type EventPlace,
   type EventTheme,
@@ -35,8 +35,8 @@ import { DateField, middayOf } from '@/features/events/date-field';
 import { EventBadge } from '@/features/events/event-card';
 import { uploadEventImage } from '@/features/events/event-images';
 import { isBlocked, screenMedia } from '@/features/safety/screen';
-import { inviteLine, longDate, stampText } from '@/features/events/identity';
-import { AccentPicker, FontGrid, FramePicker, LookPicker, opensAt, RevealOptions, ThemeGrid } from '@/features/events/look-pickers';
+import { inviteLine, longDates, stampText } from '@/features/events/identity';
+import { FontGrid, FramePicker, LookPicker, opensAt, RevealOptions, ThemeGrid } from '@/features/events/look-pickers';
 import { openEvent } from '@/features/events/open-event';
 import { contactForCustomPackage, LockedNote, lockName, rupees } from '@/features/events/plan';
 import { PackageRow, PackageSheet, type PackageReason } from '@/features/purchases/package-list';
@@ -81,6 +81,8 @@ type Wizard = {
   title: string;
   organizer: string;
   date: Date;
+  /** The last day of an event over several days; null for one day. */
+  endDate: Date | null;
   venue: string;
   /** The venue's map point, when it was picked from the suggestions. */
   place: EventPlace | null;
@@ -124,6 +126,7 @@ export default function CreateEvent() {
     title: '',
     organizer: '',
     date: new Date(),
+    endDate: null,
     venue: '',
     place: null,
     tagline: TYPE_DEFAULTS.wedding.tagline,
@@ -147,6 +150,8 @@ export default function CreateEvent() {
   /** The package popup, when open: where it starts, why it opened, and the shots that were tapped. */
   const [packages, setPackages] = useState<{ initial: PlanId; reason: PackageReason | null; shots?: GuestPhotoLimit } | null>(null);
   const me = useMe().data;
+  // Own colours from the host's other events, shown locked: a new event starts on Free.
+  const saved = me?.savedColors ?? [];
   const [prices, setPrices] = useState<Partial<Record<PlanId, string>>>({});
   useEffect(() => {
     if (me) storePrices(me.id, 'free').then(setPrices, () => undefined);
@@ -176,15 +181,17 @@ export default function CreateEvent() {
     if (creating.current) return;
     creating.current = true;
     const startsAt = middayOf(w.date);
+    const endsAt = w.endDate ? middayOf(w.endDate) : null;
     const input: CreateEventInput = {
       type: w.type,
       ...(wedding ? { partner1: w.partner1.trim(), partner2: w.partner2.trim() } : { name: w.title.trim(), organizer: w.organizer.trim() || null }),
       location: w.venue.trim() || undefined,
       place: w.venue.trim() ? w.place : null,
       startsAt,
+      endsAt,
       guestPhotoLimit: w.shots,
       revealMode: w.reveal,
-      albumOpensAt: opensAt(w.reveal, startsAt),
+      albumOpensAt: opensAt(w.reveal, { startsAt, endsAt }),
       // eventShare's own look stays "no theme", so it follows any future change to the default.
       theme: w.theme === 'sage' && w.font === 'classic' && !w.accent && w.frame === 'none' ? null : theme,
       tagline: w.tagline.trim() || null,
@@ -322,7 +329,11 @@ export default function CreateEvent() {
               </>
             )}
             <Labeled label="Date">
-              <DateField value={w.date} onChange={(date) => set({ date })} inputStyle={styles.input} />
+              <DateField
+                value={{ startsAt: w.date.toISOString(), endsAt: w.endDate?.toISOString() ?? null }}
+                onChange={(d) => set({ date: new Date(d.startsAt), endDate: d.endsAt ? new Date(d.endsAt) : null })}
+                inputStyle={styles.input}
+              />
             </Labeled>
             <Labeled label="Venue">
               <VenueField value={{ text: w.venue, place: w.place }} onChange={(v) => set({ venue: v.text, place: v.place })} inputStyle={styles.input} onListHeight={setVenueList} />
@@ -337,22 +348,33 @@ export default function CreateEvent() {
           <>
             <Heading eyebrow="The look" title="Make it " emphasis="yours." caption="Everything here can be changed later in Design." />
             <Text variant="bodyStrong">Colour theme</Text>
-            <ThemeGrid value={w.theme} onChange={(preset) => set({ theme: preset, accent: null })} />
-            {PLANS.free.customLook ? (
+            <ThemeGrid
+              value={w.theme}
+              saved={PLANS.free.customColors ? undefined : saved}
+              savedLocked
+              onChange={(preset) => set({ theme: preset, accent: null })}
+              onPickSaved={() =>
+                Alert.alert(
+                  `Your colours come with ${planWith('customColors').name}`,
+                  `Pick ${planWith('customColors').name} or bigger in the last step. Once the event is made, choose your colours in Design.`,
+                )
+              }
+            />
+            {PLANS.free.customLook && (
               <>
-                <AccentPicker preset={w.theme} value={w.accent} onChange={(accent) => set({ accent })} />
                 <Text variant="bodyStrong" style={styles.mt}>
                   Name font
                 </Text>
                 <FontGrid value={w.font} name={display} onChange={(font) => set({ font })} />
               </>
-            ) : (
+            )}
+            {!PLANS.free.customColors && (
               <View>
                 <Text variant="caption" color="muted">
-                  Your own colour and name font come with {planWith('customLook').name}, and your logo with {planWith('branding').name}. Pick a
-                  package in the last step, then set them in Design.
+                  Your own colours come with {planWith('customColors').name}, the name font with {planWith('customLook').name}, and your logo with{' '}
+                  {planWith('branding').name}. Pick a package in the last step, then set them in Design.
                 </Text>
-                <LockedNote plan={planWith('customLook')} inert />
+                <LockedNote plan={planWith('customColors')} inert />
               </View>
             )}
             {PLANS.free.branding && (
@@ -419,6 +441,71 @@ export default function CreateEvent() {
             </ThemeProvider>
 
             <Text variant="bodyStrong" style={styles.mt}>
+              Guests
+            </Text>
+            <View style={styles.shots}>
+              {PLAN_IDS.map((id) => {
+                const p = PLANS[id];
+                const selected = id === w.plan;
+                if (p.maxGuests > chosen.maxGuests) {
+                  // A bigger package: names it, and tapping opens the packages with it picked.
+                  return (
+                    <Pressable
+                      key={id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${p.maxGuests} guests: comes with ${p.name}`}
+                      onPress={() =>
+                        setPackages({
+                          initial: id,
+                          reason: {
+                            title: `${p.maxGuests} guests come with ${p.name}`,
+                            body: `${chosen.name} has room for ${chosen.maxGuests} guests. ${p.name} has ${p.maxGuests}, with up to ${p.maxGuestShots} shots each; you pay once, right after the event is made.`,
+                          },
+                        })
+                      }
+                      style={[styles.shot, styles.shotLocked]}>
+                      <View style={styles.shotRow}>
+                        <Lock size={11} color={defaultTheme.colors.muted} />
+                        <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{p.maxGuests}</Text>
+                      </View>
+                      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
+                        {p.name}
+                      </Text>
+                    </Pressable>
+                  );
+                }
+                // The picked package, or a smaller one to go back to.
+                return (
+                  <Pressable
+                    key={id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`${p.maxGuests} guests, ${p.name}`}
+                    onPress={() => !selected && set({ plan: id, shots: fitShots(w.shots, p) })}
+                    style={[styles.shot, selected && styles.shotOn]}>
+                    <Text style={[styles.shotText, selected && { color: defaultTheme.colors.onPrimary }]}>{p.maxGuests}</Text>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.shotPlan, selected && { color: defaultTheme.colors.onPrimary }]}>
+                      {p.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`More than ${MOST_GUESTS} guests: needs a custom package`}
+                onPress={() => contactForCustomPackage()}
+                style={[styles.shot, styles.shotLocked]}>
+                <View style={styles.shotRow}>
+                  <Lock size={11} color={defaultTheme.colors.muted} />
+                  <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{MOST_GUESTS}+</Text>
+                </View>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
+                  {lockName(null)}
+                </Text>
+              </Pressable>
+            </View>
+
+            <Text variant="bodyStrong" style={styles.mt}>
               Shots per guest
             </Text>
             <View style={styles.shots}>
@@ -469,12 +556,12 @@ export default function CreateEvent() {
               })}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`${CUSTOM_GUEST_PHOTO_LIMITS[0]} or more shots: needs a custom package`}
+                accessibilityLabel={`More than ${MOST_SHOTS} shots: needs a custom package`}
                 onPress={() => contactForCustomPackage()}
                 style={[styles.shot, styles.shotLocked]}>
                 <View style={styles.shotRow}>
                   <Lock size={11} color={defaultTheme.colors.muted} />
-                  <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{CUSTOM_GUEST_PHOTO_LIMITS[0]}+</Text>
+                  <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{MOST_SHOTS}+</Text>
                 </View>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
                   {lockName(null)}
@@ -563,7 +650,7 @@ function LookPreview({ w, display }: { w: Wizard; display: string }) {
         {display}
       </Text>
       <Text variant="caption" color="muted">
-        {longDate(w.date.toISOString())}
+        {longDates({ startsAt: w.date.toISOString(), endsAt: w.endDate?.toISOString() ?? null })}
       </Text>
       <View style={[styles.previewCta, { backgroundColor: colors.primary }]}>
         <Camera size={15} color={colors.onPrimary} />
@@ -638,6 +725,10 @@ function Labeled({ label, children, style }: { label: string; children: React.Re
 type InputProps = { value: string; onChange: (t: string) => void; placeholder?: string; capitalize?: 'words' | 'sentences'; maxLength?: number };
 
 /** The biggest roll `plan` allows that isn't more than `shots`, after switching to a smaller package. */
+/** The most any package has: more than this needs a custom package. */
+const MOST_GUESTS = Math.max(...PLAN_IDS.map((id) => PLANS[id].maxGuests));
+const MOST_SHOTS = Math.max(...PLAN_IDS.map((id) => PLANS[id].maxGuestShots));
+
 function fitShots(shots: GuestPhotoLimit | null, plan: Plan): GuestPhotoLimit {
   const allowed = GUEST_PHOTO_LIMITS.filter((n) => n <= plan.maxGuestShots);
   return allowed.filter((n) => shots === null || n <= shots).at(-1) ?? allowed[0];

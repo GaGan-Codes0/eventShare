@@ -6,8 +6,12 @@ export function formatCode(code: string) {
 }
 
 /** The invite link in QR codes and shared messages: opens Klickers if installed, otherwise a page with the code and the store. */
-export function joinLink(code: string) {
-  return `${SITE_URL}/j/${code}`;
+/**
+ * The invite link (and QR code): an unguessable token, so nobody lands in an event by trying numbers.
+ * The 6 digits ride along for the web page to show, and for older app builds whose scanner reads `code=`.
+ */
+export function joinLink(event: { joinCode: string; inviteToken?: string }) {
+  return event.inviteToken ? `${SITE_URL}/j/${event.inviteToken}?code=${event.joinCode}` : `${SITE_URL}/j/${event.joinCode}`;
 }
 
 export function formatEventDate(iso: string | null) {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 
-import { Controller, Get, Header, NotFoundException, Param } from '@nestjs/common';
-import { joinEventSchema } from '@eventshare/shared';
+import { Controller, Get, Header, NotFoundException, Param, Query } from '@nestjs/common';
+import { INVITE_TOKEN, joinEventSchema } from '@eventshare/shared';
 
 /** The klickers.app landing page: one self-contained HTML file in apps/api/site, read once at startup. */
 const LANDING = readFileSync(new URL('../../site/index.html', import.meta.url), 'utf8');
@@ -23,9 +23,10 @@ const APPLE_APP_SITE_ASSOCIATION = JSON.stringify({
  * open the app, or get it first. It shows only the code (no event details), so it needs no sign-in
  * and tells nobody guessing codes anything.
  */
-function joinPage(code: string) {
+/** `key` is what the app joins with (an invite token or the code); `code` is the 6 digits to show. */
+function joinPage(key: string, code: string) {
   const spaced = `${code.slice(0, 3)} ${code.slice(3)}`;
-  const appLink = `eventshare://join?code=${code}`;
+  const appLink = `eventshare://join?code=${key}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -93,10 +94,13 @@ export class SiteController {
   @Get('j/:code')
   @Header('content-type', 'text/html; charset=utf-8')
   @Header('cache-control', 'public, max-age=3600')
-  join(@Param('code') code: string) {
-    const parsed = joinEventSchema.safeParse({ code });
+  join(@Param('code') key: string, @Query('code') shown?: string) {
+    // Invite links carry an unguessable token, with the 6-digit code alongside for typing.
+    const parsed = joinEventSchema.safeParse({ code: key });
     if (!parsed.success) throw new NotFoundException('That isn’t an event code. Codes are 6 digits.');
-    return joinPage(parsed.data.code);
+    const code = INVITE_TOKEN.test(parsed.data.code) ? (/^\d{6}$/.test(shown ?? '') ? shown! : null) : parsed.data.code;
+    if (!code) throw new NotFoundException('That invite link is incomplete. Ask the host to send it again.');
+    return joinPage(parsed.data.code, code);
   }
 
   @Get('.well-known/apple-app-site-association')

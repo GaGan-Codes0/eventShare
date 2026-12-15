@@ -21,7 +21,7 @@ export class RefillsService {
     const { event, role } = await this.events.requireMember(eventId, userId);
     if (role !== 'member') throw new BadRequestException('Only guests have a roll to refill');
     if (event.guestPhotoLimit === null) throw new BadRequestException('This event has no shot limit');
-    if (shootingPhase(role, event.startsAt) === 'closed') throw new BadRequestException('The camera has closed for this event');
+    if (shootingPhase(role, event) === 'closed') throw new BadRequestException('The camera has closed for this event');
 
     const [last] = await this.db
       .select({ status: shotRefillRequests.status, decidedAt: shotRefillRequests.decidedAt })
@@ -39,7 +39,7 @@ export class RefillsService {
   /** Host: who's waiting, longest first. */
   async pending(eventId: string, hostId: string): Promise<RefillRequest[]> {
     const { event } = await this.events.requireHost(eventId, hostId);
-    if (shootingPhase('host', event.startsAt) === 'closed') return []; // More shots couldn't be used now.
+    if (shootingPhase('host', event) === 'closed') return []; // More shots couldn't be used now.
     const rows = await this.db
       .select({ request: shotRefillRequests, user: users, member: eventMembers })
       .from(shotRefillRequests)

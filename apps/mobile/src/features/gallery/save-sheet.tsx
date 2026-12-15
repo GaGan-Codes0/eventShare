@@ -207,7 +207,7 @@ export function SaveSheet({ photo, event, onClose }: Props) {
                 uri={framedSource}
                 ratio={ratio}
                 eventName={event?.name ?? ''}
-                date={formatEventDate(event?.startsAt ?? photo.takenAt ?? photo.createdAt)}
+                date={formatEventDate((event?.endsAt ? null : event?.startsAt) ?? photo.takenAt ?? photo.createdAt)}
                 logoUrl={event?.logoUrl ?? null}
                 onHeight={setCopyHeight}
                 onLoad={(size) => {

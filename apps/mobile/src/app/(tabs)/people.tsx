@@ -8,6 +8,7 @@ import {
   type EventDetail,
   type Member,
   type PhotographerInvite,
+  type JoinRequest,
   type RefillRequest,
   type RemovalReason,
 } from '@eventshare/shared';
@@ -25,7 +26,7 @@ import { HostHeader } from '@/features/events/event-header';
 import { packageName, planOf, PlanLock, unlock } from '@/features/events/plan';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
-import { useCancelPhotographerInvite, useDecideRefill, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
+import { useAnswerJoinRequest, useCancelPhotographerInvite, useDecideRefill, useJoinRequests, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { makeStyles, useTheme } from '@/theme';
 
@@ -45,7 +46,10 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const remove = useRemoveMember(event.id);
   const setRole = useSetMemberRole(event.id);
   const invites = usePhotographerInvites(event.id);
-  const pull = usePullToRefresh(() => [members.refetch(), invites.refetch()]);
+  // People who typed the code while "Approve new guests" is on (or still waiting from before it went off).
+  const waiting = useJoinRequests(event.id, event.approveGuests || (event.joinRequestCount ?? 0) > 0);
+  const letIn = useAnswerJoinRequest(event.id);
+  const pull = usePullToRefresh(() => [members.refetch(), invites.refetch(), waiting.refetch()]);
   const invite = useInvitePhotographer(event.id);
   const cancelInvite = useCancelPhotographerInvite(event.id);
   const refills = useRefillRequests(event.id);
@@ -82,6 +86,17 @@ function PeopleBody({ event }: { event: EventDetail }) {
       {
         onSuccess: () => toast(allow ? `Gave ${request.name.split(' ')[0]} ${request.shots} more shots` : `Told ${request.name.split(' ')[0]} not now`),
         onError: (e) => Alert.alert("Couldn't save that", e.message),
+      },
+    );
+  }
+
+  function answerJoin(request: JoinRequest, approve: boolean) {
+    const first = request.name.split(' ')[0];
+    letIn.mutate(
+      { userId: request.userId, approve },
+      {
+        onSuccess: () => toast(approve ? `${first} is in` : `${first} won’t be let in`),
+        onError: (e) => Alert.alert(approve ? `Couldn't let ${first} in` : "Couldn't save that", e.message),
       },
     );
   }
@@ -190,6 +205,45 @@ function PeopleBody({ event }: { event: EventDetail }) {
         refreshControl={
           <RefreshControl {...pull} />
         }>
+        {(waiting.data?.length ?? 0) > 0 && (
+          <>
+            <Text variant="eyebrow">Waiting to join · {waiting.data?.length}</Text>
+            <Text variant="caption" color="muted">
+              They typed the event code. Let in the people you know; anyone you turn down can’t ask again with the code.
+            </Text>
+            {waiting.data?.map((r) => (
+              <View key={r.userId} style={styles.card}>
+                <View style={styles.cardTop}>
+                  <Initials name={r.name} />
+                  <View style={styles.flex}>
+                    <Text variant="bodyStrong" numberOfLines={1}>
+                      {r.name}
+                    </Text>
+                    <Text variant="caption" color="muted">
+                      Asked {new Date(r.requestedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} · joins as a guest
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.row}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Let ${r.name} in`}
+                    disabled={letIn.isPending}
+                    onPress={() => answerJoin(r, true)}
+                    style={({ pressed }) => [styles.refillGive, pressed && { opacity: 0.85 }]}>
+                    <Text variant="label" style={{ color: colors.onPrimary }}>
+                      Let in
+                    </Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Turn ${r.name} down`} disabled={letIn.isPending} onPress={() => answerJoin(r, false)} style={styles.refillNo}>
+                    <Text variant="label">Turn down</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+
         {(refills.data?.length ?? 0) > 0 && (
           <>
             <Text variant="eyebrow">Asking for more shots · {refills.data?.length}</Text>

@@ -242,14 +242,24 @@ describe('core flow (e2e)', () => {
     await http().patch(`/events/${eventId}`).set(as(shooter)).send({ theme }).expect(403);
     await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme: { ...theme, accent: 'pink' } }).expect(400);
     await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme: { ...theme, frame: 'neon' } }).expect(400);
-    // Their own accent colour comes with Celebration; the logo (below) with Branded.
-    const ownLook = await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme }).expect(403);
+    // Their own colours come with every paid package (Mehndi is still free); the logo (below) with Branded.
+    const ownLook = await http().patch(`/events/${other.body.id}`).set(as(host2)).send({ theme }).expect(403);
     expect(ownLook.body.code).toBe('PLAN_REQUIRED');
-    await upgrade(as(host2), eventId, 'branded'); // pays only the difference from Party
+    await http().patch(`/events/${other.body.id}`).set(as(host2)).send({ theme: { ...theme, accent: null, background: '#101210' } }).expect(403);
+    await http().patch(`/events/${other.body.id}`).set(as(host2)).send({ theme: { ...theme, accent: null } }).expect(200);
     const themed = await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme }).expect(200);
     expect(themed.body.theme).toEqual({ ...theme, accent: '#A2475E' });
     expect((await http().get(`/events/${eventId}`).set(as(shooter))).body.theme).toEqual(themed.body.theme);
     expect((await http().get(`/join/${created.body.joinCode}`).set(as(`late${run}`))).body.theme).toEqual(themed.body.theme);
+    // All three colours; each event keeps one set on the host's profile (its latest), newest first.
+    const three = { ...theme, accent: '#0E7A70', background: '#fff8ec', text: '#3b2413' };
+    const recoloured = await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme: three }).expect(200);
+    expect(recoloured.body.theme).toMatchObject({ accent: '#0E7A70', background: '#FFF8EC', text: '#3B2413' });
+    const me = await http().get('/me').set(as(host2)).expect(200);
+    expect(me.body.savedColors).toEqual([{ accent: '#0E7A70', background: '#FFF8EC', text: '#3B2413', eventId }]);
+    // Using saved colours on another event still needs that event to be on a paid package.
+    await http().patch(`/events/${other.body.id}`).set(as(host2)).send({ theme: three }).expect(403);
+    await upgrade(as(host2), eventId, 'branded'); // pays only the difference from Party
     const reset = await http().patch(`/events/${eventId}`).set(as(host2)).send({ theme: null }).expect(200);
     expect(reset.body.theme).toBeNull();
 
@@ -925,6 +935,47 @@ describe('core flow (e2e)', () => {
     await patch({ tagline: 'Thank you all' }).expect(200);
   });
 
+  it('runs an event over several days: the camera stays open until 48 hours after the last', async () => {
+    const http = () => request(app.getHttpServer());
+    const hours = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
+    const h = `multi${run}`;
+    const g = `multig${run}`;
+    // The last day can't be before the first, or more than 14 days on.
+    await http().post('/events').set(as(h)).send({ name: 'Backwards', startsAt: hours(0), endsAt: hours(-24) }).expect(400);
+    await http().post('/events').set(as(h)).send({ name: 'Too long', startsAt: hours(0), endsAt: hours(24 * 14) }).expect(400);
+    const created = await http().post('/events').set(as(h)).send({ name: 'Wedding week', startsAt: hours(0), endsAt: hours(48) }).expect(201);
+    const near = (iso: string, n: number) => Math.abs(new Date(iso).getTime() - new Date(hours(n)).getTime()) < 60_000;
+    expect(near(created.body.endsAt, 48)).toBe(true);
+    const { id: eventId, joinCode } = created.body as { id: string; joinCode: string };
+    await http().post('/join').set(as(g)).send({ code: joinCode }).expect(201);
+    const patch = (body: object) => http().patch(`/events/${eventId}`).set(as(h)).send(body);
+    const shoot = () =>
+      http()
+        .post(`/events/${eventId}/photos/uploads`)
+        .set(as(g))
+        .send({ clientUploadId: randomUUID(), contentType: 'image/jpeg', byteSize: original.length, thumbByteSize: thumb.length });
+    const setDays = (first: number, last: number) =>
+      app.get<Db>(DB).update(eventsTable).set({ startsAt: new Date(hours(first)), endsAt: new Date(hours(last)) }).where(eq(eventsTable.id, eventId));
+
+    // Three days, the first long gone: still open, as the last day ended under 48 hours ago.
+    await setDays(-96, -48 - 11);
+    await shoot().expect(201);
+    await setDays(-96, -48 - 13); // the last day ended 49 hours ago
+    expect((await shoot().expect(403)).body.code).toBe('SHOOTING_CLOSED');
+
+    // A running event can get more days; a last day already over can't be picked.
+    await setDays(-24, 0);
+    const longer = hours(24);
+    expect((await patch({ endsAt: longer }).expect(200)).body.endsAt).toBe(longer);
+    await patch({ endsAt: hours(-24 - 13) }).expect(400);
+    // The same day twice is one day; moving only the first day (older apps) keeps the length.
+    const day = hours(24 * 5);
+    expect((await patch({ startsAt: day, endsAt: day }).expect(200)).body.endsAt).toBeNull();
+    await patch({ endsAt: hours(24 * 7) }).expect(200);
+    const moved = (await patch({ startsAt: hours(24 * 9) }).expect(200)).body as { endsAt: string };
+    expect(near(moved.endsAt, 24 * 11)).toBe(true);
+  });
+
   it('lets a guest leave and come back, and the host delete the event for everyone', async () => {
     const http = () => request(app.getHttpServer());
     const h = `delhost${run}`;
@@ -1129,6 +1180,71 @@ describe('core flow (e2e)', () => {
     await http().put(`/me/blocks/${bId}`).set(as(a)).expect(204);
     await http().delete('/me').set(as(a)).expect(204);
     await http().delete('/me').set(as(b)).expect(204);
+  }, 60_000);
+
+  it('joins by unguessable invite links, stops code guessing, and lets the host approve new guests', async () => {
+    const http = () => request(app.getHttpServer());
+    const h = `aphost${run}`;
+    const created = await http().post('/events').set(as(h)).send({ name: 'Quiet dinner' }).expect(201);
+    const { id: eventId, joinCode, inviteToken } = created.body as { id: string; joinCode: string; inviteToken: string };
+    expect(inviteToken).toMatch(/^[0-9a-f]{32}$/);
+
+    // The link's token opens the same event as the code; guests see it too, to pass the invite on.
+    const viaLink = `apl${run}`;
+    expect((await http().get(`/join/${inviteToken}`).set(as(viaLink)).expect(200)).body).toMatchObject({ approval: null, membership: null });
+    await http().post('/join').set(as(viaLink)).send({ code: inviteToken.toUpperCase() }).expect(201);
+    expect((await http().get(`/events/${eventId}`).set(as(viaLink)).expect(200)).body.inviteToken).toBe(inviteToken);
+
+    // Approval on: someone typing the code waits, and the host sees them.
+    await http().patch(`/events/${eventId}`).set(as(h)).send({ approveGuests: true }).expect(200);
+    const typed = `apt${run}`;
+    expect((await http().get(`/join/${joinCode}`).set(as(typed)).expect(200)).body.approval).toBe('ask');
+    expect((await http().post('/join').set(as(typed)).send({ code: joinCode }).expect(403)).body.code).toBe('APPROVAL_PENDING');
+    expect((await http().get(`/join/${joinCode}`).set(as(typed)).expect(200)).body.approval).toBe('waiting');
+    await http().get(`/events/${eventId}`).set(as(typed)).expect(404);
+    await http().get(`/events/${eventId}/join-requests`).set(as(viaLink)).expect(403);
+    const waiting = (await http().get(`/events/${eventId}/join-requests`).set(as(h)).expect(200)).body as { userId: string; name: string }[];
+    expect(waiting).toHaveLength(1);
+    expect((await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body).toMatchObject({ joinRequestCount: 1, approveGuests: true });
+
+    // Let in: they're a guest, and the request is gone.
+    await http().post(`/events/${eventId}/join-requests/${waiting[0].userId}`).set(as(h)).send({ approve: true }).expect(204);
+    expect((await http().get(`/events/${eventId}`).set(as(typed)).expect(200)).body.role).toBe('member');
+    expect((await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body.joinRequestCount).toBe(0);
+
+    // Turned down: they're told, and can't ask again with the code.
+    const no = `apn${run}`;
+    await http().post('/join').set(as(no)).send({ code: joinCode }).expect(403);
+    const noId = (await http().get('/me').set(as(no)).expect(200)).body.id as string;
+    await http().post(`/events/${eventId}/join-requests/${noId}`).set(as(h)).send({ approve: false }).expect(204);
+    expect((await http().get(`/join/${joinCode}`).set(as(no)).expect(200)).body.approval).toBe('declined');
+    expect((await http().post('/join').set(as(no)).send({ code: joinCode }).expect(403)).body.code).toBe('JOIN_DECLINED');
+    await http().post(`/events/${eventId}/join-requests/${noId}`).set(as(h)).send({ approve: true }).expect(404);
+
+    // Links skip approval; switching approval off lets whoever is waiting straight in.
+    await http().post('/join').set(as(`apl2${run}`)).send({ code: inviteToken }).expect(201);
+    const later = `apw${run}`;
+    await http().post('/join').set(as(later)).send({ code: joinCode }).expect(403);
+    await http().patch(`/events/${eventId}`).set(as(h)).send({ approveGuests: false }).expect(200);
+    expect((await http().get(`/join/${joinCode}`).set(as(later)).expect(200)).body.approval).toBeNull();
+    await http().post('/join').set(as(later)).send({ code: joinCode }).expect(201);
+
+    // A new code also makes a new link; the old link stops working.
+    await http().post(`/events/${eventId}/rotate-code`).set(as(h)).expect(201);
+    await http().get(`/join/${inviteToken}`).set(as(`apz${run}`)).expect(404);
+
+    // Ten typed codes that match nothing, and typing stops for an hour. Links still work.
+    const guesser = `apg${run}`;
+    let misses = 0;
+    while (misses < 10) {
+      const code = String(100000 + Math.floor(Math.random() * 900000));
+      const res = await http().get(`/join/${code}`).set(as(guesser));
+      if (res.status === 404) misses += 1;
+    }
+    const blocked = await http().get(`/join/${joinCode}`).set(as(guesser)).expect(429);
+    expect(blocked.body.code).toBe('TOO_MANY_WRONG_CODES');
+    const fresh = (await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body.inviteToken as string;
+    await http().get(`/join/${fresh}`).set(as(guesser)).expect(200);
   }, 60_000);
 
   it('lets the host remove or ban someone, always with a reason', async () => {

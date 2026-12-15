@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { ArrowUpRight, Calendar, Check, ChevronRight, Download, Eye, MapPin, Package, Plus, QrCode, ShieldCheck, UserX } from 'lucide-react-native';
+import { ArrowUpRight, Calendar, Check, ChevronRight, Download, Eye, MapPin, Package, Plus, QrCode, ShieldCheck, UserCheck, UserX } from 'lucide-react-native';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button, LoadingState, Text } from '@/components/ui';
@@ -9,7 +9,7 @@ import { radius, screenPadding, space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
 import { HostHeader } from '@/features/events/event-header';
 import { openVenue } from '@/features/events/directions';
-import { longDate } from '@/features/events/identity';
+import { longDates } from '@/features/events/identity';
 import { contactForCustomPackage, openPlans, packageName, planOf, PlanTag, shortDate } from '@/features/events/plan';
 import { useShootingPhase } from '@/features/events/shooting-window';
 import { NoEventYet } from '@/features/events/no-event';
@@ -75,7 +75,7 @@ export default function Overview() {
             <View style={styles.row}>
               <Calendar size={14} color={colors.muted} />
               <Text variant="caption" color="muted">
-                {event.startsAt ? longDate(event.startsAt) : 'No date set'}
+                {event.startsAt ? longDates(event) : 'No date set'}
               </Text>
             </View>
             <Pressable
@@ -157,6 +157,16 @@ export default function Overview() {
           </View>
           <ChevronRight size={16} color={colors.ink} />
         </Pressable>
+
+        {(event.joinRequestCount ?? 0) > 0 && (
+          <Pressable accessibilityRole="button" onPress={() => router.navigate('/(tabs)/people')} style={styles.review}>
+            <UserCheck size={18} color={colors.notice} />
+            <Text variant="label" color="notice" style={styles.flex}>
+              {plural(event.joinRequestCount ?? 0, 'person', 'people')} waiting to join
+            </Text>
+            <ChevronRight size={16} color={colors.notice} />
+          </Pressable>
+        )}
 
         {event.pendingRefillCount > 0 && (
           <Pressable accessibilityRole="button" onPress={() => router.navigate('/(tabs)/people')} style={styles.review}>

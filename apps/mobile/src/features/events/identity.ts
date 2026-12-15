@@ -44,6 +44,30 @@ export function longDate(iso: string | null) {
   return toDate(iso)?.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) ?? '';
 }
 
+type Days = { startsAt: string | null; endsAt?: string | null };
+
+/**
+ * An event's days in full: "Friday 4 November 2026", or over several days "Fri 19 – Sun 21
+ * December 2026" (the month and year once when they're shared).
+ */
+export function longDates({ startsAt, endsAt }: Days) {
+  const [a, b] = [toDate(startsAt), toDate(endsAt ?? null)];
+  if (!a) return '';
+  if (!b) return longDate(startsAt);
+  const day = (d: Date, more: Intl.DateTimeFormatOptions) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', ...more });
+  if (a.getFullYear() !== b.getFullYear()) return `${day(a, { month: 'short', year: 'numeric' })} – ${day(b, { month: 'short', year: 'numeric' })}`;
+  if (a.getMonth() !== b.getMonth()) return `${day(a, { month: 'short' })} – ${day(b, { month: 'short' })} ${b.getFullYear()}`;
+  return `${day(a, {})} – ${day(b, {})} ${b.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}`;
+}
+
+/** "4 Nov", or "19–21 Dec" / "30 Jan – 1 Feb" over several days. */
+export function shortDates({ startsAt, endsAt }: Days) {
+  const [a, b] = [toDate(startsAt), toDate(endsAt ?? null)];
+  if (!a || !b) return shortDate(startsAt);
+  if (a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear()) return `${a.getDate()}–${shortDate(endsAt ?? null)}`;
+  return `${shortDate(startsAt)} – ${shortDate(endsAt ?? null)}`;
+}
+
 /** "4 Nov". */
 export function shortDate(iso: string | null) {
   return toDate(iso)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) ?? '';

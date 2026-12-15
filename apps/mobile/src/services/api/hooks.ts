@@ -8,6 +8,7 @@ import type {
   CreateEventInput,
   EventDetail,
   EventPreview,
+  JoinRequest,
   EventSummary,
   InvitePhotographerInput,
   InvitePhotographerResult,
@@ -26,7 +27,7 @@ import type {
   UpdateProfileInput,
   User,
 } from '@eventshare/shared';
-import { FACE_MODEL, JOIN_CODE_LENGTH } from '@eventshare/shared';
+import { FACE_MODEL, joinEventSchema } from '@eventshare/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type Query } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
@@ -37,6 +38,7 @@ export const keys = {
   events: ['events'] as const,
   event: (id: string) => ['events', id] as const,
   members: (id: string) => ['events', id, 'members'] as const,
+  joinRequests: (id: string) => ['events', id, 'join-requests'] as const,
   invites: (id: string) => ['events', id, 'photographer-invites'] as const,
   refills: (id: string) => ['events', id, 'refill-requests'] as const,
   /** Every filtered list of an event's photos sits under this key, so one invalidation refreshes them all. */
@@ -122,12 +124,32 @@ export function usePhotos(id: string | null, filter: PhotoListFilter = 'all', op
   });
 }
 
+/** The invite behind a typed code or a link's token. While the host is deciding, it's asked for again every few seconds. */
 export function useJoinPreview(code: string | null) {
   return useQuery({
     queryKey: ['join', code],
     queryFn: () => api<EventPreview>(`/join/${encodeURIComponent(code ?? '')}`),
-    enabled: Boolean(code && code.replace(/[\s-]/g, '').length === JOIN_CODE_LENGTH),
+    enabled: joinEventSchema.safeParse({ code }).success,
     retry: false,
+    refetchInterval: (query) => (query.state.data?.approval === 'waiting' ? 5_000 : false),
+  });
+}
+
+/** Host: who typed the code and is waiting to be let in. */
+export function useJoinRequests(eventId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: keys.joinRequests(eventId ?? ''),
+    queryFn: () => api<JoinRequest[]>(`/events/${eventId}/join-requests`),
+    enabled: Boolean(eventId) && enabled,
+  });
+}
+
+export function useAnswerJoinRequest(eventId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, approve }: { userId: string; approve: boolean }) =>
+      api<void>(`/events/${eventId}/join-requests/${userId}`, { method: 'POST', body: { approve } }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: keys.event(eventId) }), qc.invalidateQueries({ queryKey: keys.members(eventId) })]),
   });
 }
 
@@ -179,9 +201,11 @@ export function useUpdateEvent(eventId: string) {
     onError: (_err, _input, ctx) => {
       if (ctx?.before) qc.setQueryData(keys.event(eventId), ctx.before);
     },
-    onSuccess: (event) => {
+    onSuccess: (event, input) => {
       qc.setQueryData(keys.event(eventId), event);
       void qc.invalidateQueries({ queryKey: keys.events });
+      // Own colours are saved to the host's profile, for their other events.
+      if (input.theme) void qc.invalidateQueries({ queryKey: keys.me });
     },
   });
 }

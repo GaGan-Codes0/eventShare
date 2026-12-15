@@ -1,8 +1,9 @@
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -11,6 +12,16 @@ import {
 } from '@nestjs/common';
 import {
   DEFAULT_GUEST_PHOTO_LIMIT,
+  INVITE_TOKEN,
+  WRONG_CODES_PER_HOUR,
+  type JoinRequest,
+  dayOver,
+  eventDayCount,
+  eventDaysProblem,
+  MAX_SAVED_COLORS,
+  ownColorsOf,
+  sameColors,
+  type EventTheme,
   JOIN_CODE_ALPHABET,
   JOIN_CODE_LENGTH,
   MAX_EVENT_IMAGE_BYTES,
@@ -42,7 +53,6 @@ import {
   type InvitePhotographerResult,
   type Member,
   type PhotographerInvite,
-  eventDayOver,
   shootingPhase,
   type EventIdentity,
   type EventPlace,
@@ -56,10 +66,11 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL
 import sharp from 'sharp';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventArchives, eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photoFaces, photographerInvites, photoLikes, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
+import { eventArchives, eventJoinRequests, eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photoFaces, photographerInvites, photoLikes, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
 import { MailService } from '../mail/mail.service.js';
 import { RevenueCatService } from '../purchases/revenuecat.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
+import { RedisService } from '../redis/redis.service.js';
 import { StorageService } from '../storage/storage.service.js';
 
 type EventRow = typeof events.$inferSelect;
@@ -99,10 +110,28 @@ export function limitsOf(event: Pick<EventRow, 'plan' | 'customLimits'>): EventL
   return limitsFor(event.plan, event.customLimits);
 }
 
-/** When the gallery closes: the event's days (package or custom), counted from the event day (or creation). */
-export function accessEndsAt(event: Pick<EventRow, 'plan' | 'customLimits' | 'startsAt' | 'createdAt'>) {
-  const from = event.startsAt && event.startsAt > event.createdAt ? event.startsAt : event.createdAt;
+/** When the gallery closes: the package's (or custom) days, counted from the event's last day (or creation). */
+export function accessEndsAt(event: Pick<EventRow, 'plan' | 'customLimits' | 'startsAt' | 'endsAt' | 'createdAt'>) {
+  const last = event.endsAt ?? event.startsAt;
+  const from = last && last > event.createdAt ? last : event.createdAt;
   return new Date(from.getTime() + limitsOf(event).accessDays * 24 * 60 * 60_000);
+}
+
+type NextDays = { startsAt: Date | null; endsAt: Date | null; changed: boolean };
+
+/**
+ * The event's days after an update. Moving the first day without sending the last (apps from
+ * before multi-day events) keeps the event's length; a last day equal to the first is one day.
+ */
+function nextDays(event: Pick<EventRow, 'startsAt' | 'endsAt'>, input: Pick<UpdateEventData, 'startsAt' | 'endsAt'>): NextDays {
+  const startsAt = input.startsAt === undefined ? event.startsAt : input.startsAt ? new Date(input.startsAt) : null;
+  let endsAt: Date | null;
+  if (input.endsAt !== undefined) endsAt = input.endsAt ? new Date(input.endsAt) : null;
+  else if (event.endsAt && event.startsAt && startsAt) endsAt = new Date(event.endsAt.getTime() + (startsAt.getTime() - event.startsAt.getTime()));
+  else endsAt = null;
+  if (!startsAt || (endsAt && eventDayCount({ startsAt, endsAt }) <= 1 && endsAt.getTime() >= startsAt.getTime())) endsAt = null;
+  const changed = startsAt?.getTime() !== event.startsAt?.getTime() || endsAt?.getTime() !== event.endsAt?.getTime();
+  return { startsAt, endsAt, changed };
 }
 
 /** "Bride & Groom" for a wedding with both names, else the title. */
@@ -155,6 +184,7 @@ export class EventsService {
     private readonly mail: MailService,
     private readonly realtime: RealtimeService,
     private readonly revenueCat: RevenueCatService,
+    private readonly redis: RedisService,
   ) {}
 
   /**
@@ -186,7 +216,9 @@ export class EventsService {
   }
 
   async create(userId: string, input: CreateEventData): Promise<EventDetail> {
-    if (input.startsAt && eventDayOver(input.startsAt)) throw new BadRequestException('That day has passed. Pick today or a later date.');
+    if (input.startsAt && dayOver(input.startsAt)) throw new BadRequestException('That day has passed. Pick today or a later date.');
+    // A last day that is the first is a one-day event.
+    const endsAt = input.startsAt && input.endsAt && eventDayCount({ startsAt: input.startsAt, endsAt: input.endsAt }) > 1 ? new Date(input.endsAt) : null;
     const event = await this.db.transaction(async (tx) => {
       const fields = {
         type: input.type,
@@ -206,13 +238,16 @@ export class EventsService {
           location: input.location || null,
           ...placeColumns(input.location ? (input.place ?? null) : null),
           startsAt: input.startsAt ? new Date(input.startsAt) : null,
+          endsAt,
           joinCode: await this.freshJoinCode(tx),
           // New events start on Free; the host picks more shots after upgrading.
           guestPhotoLimit: Math.min(input.guestPhotoLimit ?? DEFAULT_GUEST_PHOTO_LIMIT, PLANS.free.maxGuestShots),
           revealMode: input.revealMode ?? 'live',
           albumOpensAt: input.albumOpensAt ? new Date(input.albumOpensAt) : null,
-          // Own colours come with Celebration; Free keeps the ready-made theme's.
-          theme: input.theme ? { ...input.theme, accent: PLANS.free.customLook ? input.theme.accent : null } : null,
+          // Own colours come with the paid packages; a new event is on Free, so it keeps the ready-made theme's.
+          theme: input.theme
+            ? { ...input.theme, ...(!PLANS.free.customColors && { accent: null, background: null, text: null }) }
+            : null,
           prompts: input.prompts ?? [],
         })
         .returning();
@@ -237,21 +272,58 @@ export class EventsService {
     return {
       ...(await this.toSummary(event, member)),
       joinCode: event.joinCode,
+      inviteToken: event.inviteToken,
       ownerId: event.ownerId,
       createdAt: event.createdAt.toISOString(),
     };
   }
 
-  private async findByCode(code: string) {
+  /**
+   * The event a typed code or an invite token opens. Typing codes that match nothing stops for an
+   * hour after WRONG_CODES_PER_HOUR of them, so codes can't be tried one after another; invite
+   * tokens (links and QR codes) can't be guessed and aren't held up by it.
+   */
+  private async findByCode(code: string, userId: string) {
+    const viaLink = INVITE_TOKEN.test(code);
+    const misses = `join-misses:${userId}`;
+    if (!viaLink && (await this.redis.getCount(misses)) >= WRONG_CODES_PER_HOUR) {
+      throw new HttpException(
+        { statusCode: 429, code: 'TOO_MANY_WRONG_CODES', message: 'Too many codes that don’t match an event. Try again in an hour, or scan the QR code on your invite.' },
+        429,
+      );
+    }
     const event = await this.db.query.events.findFirst({
-      where: and(eq(events.joinCode, code), isNull(events.deletedAt)),
+      where: and(viaLink ? eq(events.inviteToken, code) : eq(events.joinCode, code), isNull(events.deletedAt)),
     });
-    if (!event) throw new NotFoundException("That code doesn't match an event");
-    return event;
+    if (!event) {
+      if (!viaLink) await this.redis.countUp(misses, 60 * 60);
+      throw new NotFoundException(viaLink ? 'This invite link no longer works. Ask the host for a new one.' : "That code doesn't match an event");
+    }
+    return { event, viaLink };
+  }
+
+  /** Where this person stands with an event that approves new guests, when they came by typed code. */
+  private async approvalFor(event: EventRow, userId: string, viaLink: boolean): Promise<EventPreview['approval']> {
+    if (!event.approveGuests || viaLink || (await this.isInvitedPhotographer(event.id, userId))) return null;
+    const request = await this.db.query.eventJoinRequests.findFirst({
+      where: and(eq(eventJoinRequests.eventId, event.id), eq(eventJoinRequests.userId, userId)),
+    });
+    return !request ? 'ask' : request.declinedAt ? 'declined' : 'waiting';
+  }
+
+  private async isInvitedPhotographer(eventId: string, userId: string) {
+    const user = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
+    if (!user?.email) return false;
+    const [invited] = await this.db
+      .select({ id: photographerInvites.id })
+      .from(photographerInvites)
+      .where(and(this.openInvites(eventId), eq(photographerInvites.email, user.email)))
+      .limit(1);
+    return Boolean(invited);
   }
 
   async preview(code: string, userId: string): Promise<EventPreview> {
-    const event = await this.findByCode(code);
+    const { event, viaLink } = await this.findByCode(code, userId);
     const mine = await this.db.query.eventMembers.findFirst({
       where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active')),
     });
@@ -271,11 +343,12 @@ export class EventsService {
       albumOpensAt: event.albumOpensAt?.toISOString() ?? null,
       requireReview: event.requireReview,
       membership: mine ? { eventId: event.id, role: mine.role } : null,
+      approval: mine ? null : await this.approvalFor(event, userId, viaLink),
     };
   }
 
   async join(userId: string, code: string): Promise<EventDetail> {
-    const event = await this.findByCode(code);
+    const { event, viaLink } = await this.findByCode(code, userId);
     const existing = await this.db.query.eventMembers.findFirst({
       where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId)),
     });
@@ -286,14 +359,7 @@ export class EventsService {
     const rejoining = existing?.status === 'removed';
     if (!existing || rejoining) {
       // Invited photographers have their own slot; everyone else counts against the package.
-      const user = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
-      const [invited] = user?.email
-        ? await this.db
-            .select({ id: photographerInvites.id })
-            .from(photographerInvites)
-            .where(and(this.openInvites(event.id), eq(photographerInvites.email, user.email)))
-            .limit(1)
-        : [];
+      const invited = await this.isInvitedPhotographer(event.id, userId);
       const { maxGuests } = limitsOf(event);
       if (!invited && (await this.guestCount(event.id)) >= maxGuests) {
         // Noted once per person, so the host sees that people are waiting to get in.
@@ -310,6 +376,8 @@ export class EventsService {
         };
         throw new ForbiddenException(body);
       }
+      // A typed code, on an event that approves new guests: the host is asked, and they wait.
+      if (!invited && event.approveGuests && !viaLink) await this.askToJoin(event, userId);
       await this.db.delete(eventTurnedAway).where(and(eq(eventTurnedAway.eventId, event.id), eq(eventTurnedAway.userId, userId)));
       if (rejoining) {
         await this.db
@@ -348,11 +416,12 @@ export class EventsService {
   async update(eventId: string, hostId: string, input: UpdateEventData): Promise<EventDetail> {
     const { event } = await this.requireHost(eventId, hostId);
     this.checkPlan(event, input);
-    await this.checkDate(event, input);
+    const days = nextDays(event, input);
+    await this.checkDate(event, days);
     if (input.logoKey) await this.checkImage(eventId, 'logo', input.logoKey);
     if (input.posterKey) await this.checkImage(eventId, 'poster', input.posterKey);
     if (input.frameKey) await this.checkImage(eventId, 'frame', input.frameKey);
-    const { startsAt, albumOpensAt, place, ...rest } = input;
+    const { startsAt: _s, endsAt: _e, albumOpensAt, place, ...rest } = input;
     // One frame at a time: picking a ready-made frame drops the uploaded one, and the other way round.
     if (input.frameTemplate) rest.frameKey = null;
     if (input.frameKey) rest.frameTemplate = null;
@@ -362,7 +431,7 @@ export class EventsService {
       .update(events)
       .set({
         ...rest,
-        ...(startsAt !== undefined && { startsAt: startsAt ? new Date(startsAt) : null }),
+        ...(days.changed && { startsAt: days.startsAt, endsAt: days.endsAt }),
         ...(albumOpensAt !== undefined && { albumOpensAt: albumOpensAt ? new Date(albumOpensAt) : null }),
         // A picked place goes with its name; a newly typed name (or none) drops the old place.
         ...(place !== undefined ? placeColumns(next.location ? place : null) : rest.location !== undefined && placeColumns(null)),
@@ -371,8 +440,13 @@ export class EventsService {
         name: displayName(next),
       })
       .where(eq(events.id, eventId));
+    if (input.theme) await this.saveColors(hostId, eventId, input.theme);
     // Find my photos switched off: every guest's selfie faceprint for the event is deleted.
     if (input.findMyPhotos === false) await this.db.delete(faceProfiles).where(eq(faceProfiles.eventId, eventId));
+    // Approval switched off: whoever was still waiting gets in by joining again (their app retries).
+    if (input.approveGuests === false) {
+      await this.db.delete(eventJoinRequests).where(and(eq(eventJoinRequests.eventId, eventId), isNull(eventJoinRequests.declinedAt)));
+    }
     await this.realtime.touch(eventId, 'rev');
     // The old picture isn't used anywhere once replaced or removed: delete it, without making the host wait.
     for (const [old, now] of [
@@ -386,13 +460,22 @@ export class EventsService {
   }
 
   /**
-   * A host can move the event to today or later. Once the camera has closed on an event that has
-   * photos, its date stays: moving it would reopen a finished event (and its gallery's time).
+   * A host can move the event's days to today or later (a running event can still get more days).
+   * Once the camera has closed on an event that has photos, its days stay: moving them would reopen
+   * a finished event (and its gallery's time).
    */
-  private async checkDate(event: EventRow, input: UpdateEventData) {
-    if (!input.startsAt || new Date(input.startsAt).getTime() === event.startsAt?.getTime()) return;
-    if (eventDayOver(input.startsAt)) throw new BadRequestException('That day has passed. Pick today or a later date.');
-    if (shootingPhase('host', event.startsAt) !== 'closed') return;
+  private async checkDate(event: EventRow, days: NextDays) {
+    if (!days.changed) return;
+    const problem = eventDaysProblem(days);
+    if (problem) throw new BadRequestException(problem);
+    const moved = (a: Date | null, b: Date | null) => a?.getTime() !== b?.getTime();
+    if (days.startsAt && moved(days.startsAt, event.startsAt) && dayOver(days.startsAt)) {
+      throw new BadRequestException('That day has passed. Pick today or a later date.');
+    }
+    if (days.endsAt && moved(days.endsAt, event.endsAt) && dayOver(days.endsAt)) {
+      throw new BadRequestException('That day has passed. Pick today or a later date.');
+    }
+    if (shootingPhase('host', event) !== 'closed') return;
     const [taken] = await this.db
       .select({ id: photos.id })
       .from(photos)
@@ -418,6 +501,7 @@ export class EventsService {
       if (gone.length) await tx.delete(photoLikes).where(inArray(photoLikes.photoId, gone.map((p) => p.id)));
       await tx.delete(faceProfiles).where(eq(faceProfiles.eventId, eventId));
       await tx.delete(eventTurnedAway).where(eq(eventTurnedAway.eventId, eventId));
+      await tx.delete(eventJoinRequests).where(eq(eventJoinRequests.eventId, eventId));
       const archives = await tx.delete(eventArchives).where(eq(eventArchives.eventId, eventId)).returning({ key: eventArchives.key });
       await tx.update(photographerInvites).set({ cancelledAt: now }).where(this.openInvites(eventId));
       await tx.update(events).set({ deletedAt: now }).where(eq(events.id, eventId));
@@ -449,6 +533,80 @@ export class EventsService {
     await this.realtime.touch(eventId, 'rev');
   }
 
+  /** Asks the host to let this person in (once), then refuses the join for now. */
+  private async askToJoin(event: EventRow, userId: string): Promise<never> {
+    const [asked] = await this.db
+      .insert(eventJoinRequests)
+      .values({ eventId: event.id, userId })
+      .onConflictDoNothing()
+      .returning({ userId: eventJoinRequests.userId });
+    if (asked) await this.realtime.touch(event.id, 'rev');
+    const request = asked ? null : await this.db.query.eventJoinRequests.findFirst({ where: and(eq(eventJoinRequests.eventId, event.id), eq(eventJoinRequests.userId, userId)) });
+    const declined = Boolean(request?.declinedAt);
+    const body: ApiError = declined
+      ? { statusCode: 403, code: 'JOIN_DECLINED', message: 'The host didn’t let you in to this event. If that’s a mistake, ask them for the invite link.' }
+      : { statusCode: 403, code: 'APPROVAL_PENDING', message: 'We’ve asked the host to let you in. You’ll get in as soon as they do.' };
+    throw new ForbiddenException(body);
+  }
+
+  /** Host: who's waiting to be let in, oldest first. */
+  async joinRequests(eventId: string, hostId: string): Promise<JoinRequest[]> {
+    await this.requireHost(eventId, hostId);
+    const rows = await this.db
+      .select({ userId: users.id, name: users.name, avatarUrl: users.avatarUrl, requestedAt: eventJoinRequests.createdAt })
+      .from(eventJoinRequests)
+      .innerJoin(users, eq(users.id, eventJoinRequests.userId))
+      .where(and(eq(eventJoinRequests.eventId, eventId), isNull(eventJoinRequests.declinedAt), isNull(users.deletedAt)))
+      .orderBy(eventJoinRequests.createdAt);
+    return rows.map((r) => ({ ...r, requestedAt: r.requestedAt.toISOString() }));
+  }
+
+  /** Host: let someone in (if there's room for another guest) or turn them down. */
+  async answerJoinRequest(eventId: string, hostId: string, userId: string, approve: boolean): Promise<void> {
+    const { event } = await this.requireHost(eventId, hostId);
+    const where = and(eq(eventJoinRequests.eventId, eventId), eq(eventJoinRequests.userId, userId), isNull(eventJoinRequests.declinedAt));
+    const request = await this.db.query.eventJoinRequests.findFirst({ where });
+    if (!request) throw new NotFoundException('They’re no longer waiting');
+    if (!approve) {
+      await this.db.update(eventJoinRequests).set({ declinedAt: new Date() }).where(where);
+      await this.realtime.touch(eventId, 'rev');
+      return;
+    }
+    const { maxGuests } = limitsOf(event);
+    if ((await this.guestCount(eventId)) >= maxGuests) {
+      const body: ApiError = { statusCode: 403, code: 'EVENT_FULL', message: `The event is full (${maxGuests} guests). Make room, or upgrade, to let them in.` };
+      throw new ForbiddenException(body);
+    }
+    const existing = await this.db.query.eventMembers.findFirst({ where: and(eq(eventMembers.eventId, eventId), eq(eventMembers.userId, userId)) });
+    if (existing?.banned) throw new BadRequestException('You removed them from this event for good');
+    await this.db.transaction(async (tx) => {
+      if (existing) {
+        await tx
+          .update(eventMembers)
+          .set({ status: 'active', role: 'member', removedAt: null, removedReason: null, removedNote: null })
+          .where(and(eq(eventMembers.eventId, eventId), eq(eventMembers.userId, userId)));
+      } else {
+        await tx.insert(eventMembers).values({ eventId, userId, role: 'member' }).onConflictDoNothing();
+      }
+      await tx.delete(eventJoinRequests).where(and(eq(eventJoinRequests.eventId, eventId), eq(eventJoinRequests.userId, userId)));
+      await tx.delete(eventTurnedAway).where(and(eq(eventTurnedAway.eventId, eventId), eq(eventTurnedAway.userId, userId)));
+    });
+    await this.realtime.touch(eventId, 'rev');
+  }
+
+  /**
+   * Keeps the host's own colours on their profile for their other events: one set per event (the
+   * latest, so trying colours out doesn't fill the list), newest first.
+   */
+  private async saveColors(userId: string, eventId: string, theme: EventTheme) {
+    const own = ownColorsOf(theme);
+    if (!own) return;
+    const user = await this.db.query.users.findFirst({ where: eq(users.id, userId), columns: { savedColors: true } });
+    const others = (user?.savedColors ?? []).filter((c) => c.eventId !== eventId && !sameColors(c, own));
+    const savedColors = [{ ...own, eventId }, ...others].slice(0, MAX_SAVED_COLORS);
+    await this.db.update(users).set({ savedColors }).where(eq(users.id, userId));
+  }
+
   /**
    * Refuses changes the event's package doesn't include. Values the event already has are
    * always fine (events from before packages keep everything).
@@ -466,8 +624,10 @@ export class EventsService {
       if (input.logoKey && input.logoKey !== event.logoKey) planRequired('Your logo', event.plan, allows);
       if ((input.frameKey && input.frameKey !== event.frameKey) || input.frameTemplate) planRequired('Photo frames', event.plan, allows);
     }
-    if (!plan.customLook && input.theme?.accent && input.theme.accent !== event.theme?.accent) {
-      planRequired('Your own colours and fonts', event.plan, (p) => p.customLook);
+    if (!plan.customColors && input.theme) {
+      const now = ownColorsOf(input.theme);
+      const before = ownColorsOf(event.theme);
+      if (now && !(before && sameColors(now, before))) planRequired('Your own colours', event.plan, (p) => p.customColors);
     }
   }
 
@@ -690,7 +850,9 @@ export class EventsService {
         eventKind: event.type === 'wedding' ? 'the wedding of' : '',
         joinCode: event.joinCode,
         dateLabel: event.startsAt
-          ? event.startsAt.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
+          ? [event.startsAt, ...(event.endsAt ? [event.endsAt] : [])]
+              .map((d) => d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' }))
+              .join(' to ')
           : null,
       });
       if (!sent) return { status: 'invited', invite: this.toInvite(row) };
@@ -902,7 +1064,11 @@ export class EventsService {
 
   async rotateCode(eventId: string, hostId: string): Promise<EventDetail> {
     await this.requireHost(eventId, hostId);
-    await this.db.update(events).set({ joinCode: await this.freshJoinCode(this.db) }).where(eq(events.id, eventId));
+    // The old code and the old links both stop working.
+    await this.db
+      .update(events)
+      .set({ joinCode: await this.freshJoinCode(this.db), inviteToken: randomBytes(16).toString('hex') })
+      .where(eq(events.id, eventId));
     return this.detail(eventId, hostId);
   }
 
@@ -982,6 +1148,7 @@ export class EventsService {
           ? { address: event.locationAddress ?? '', latitude: event.locationLat, longitude: event.locationLng }
           : null,
       startsAt: event.startsAt?.toISOString() ?? null,
+      endsAt: event.endsAt?.toISOString() ?? null,
       theme: event.theme,
       frameTemplate: event.frameTemplate,
       ...(await this.imageUrls(event)),
@@ -999,6 +1166,7 @@ export class EventsService {
       allowLibraryUploads: event.allowLibraryUploads,
       dateStamp: event.dateStamp,
       findMyPhotos: event.findMyPhotos,
+      approveGuests: event.approveGuests,
       hasFaceProfile: false, // filled in per person by toSummary
       filter: event.filter,
       prompts: event.prompts,
@@ -1015,7 +1183,7 @@ export class EventsService {
       eq(photos.pendingReview, false),
       isNull(photos.deletedAt),
     );
-    const [[p], [pending], slots, memberCount, guestCount, poolUsed, [away]] = await Promise.all([
+    const [[p], [pending], slots, memberCount, guestCount, poolUsed, [away], [waiting]] = await Promise.all([
       this.db.select({ n: count() }).from(photos).where(shared),
       member.role === 'host'
         ? this.db
@@ -1029,6 +1197,12 @@ export class EventsService {
       member.role === 'photographer' ? this.photographerPhotosUsed(this.db, event.id) : Promise.resolve(0),
       member.role === 'host'
         ? this.db.select({ n: count() }).from(eventTurnedAway).where(eq(eventTurnedAway.eventId, event.id))
+        : Promise.resolve([{ n: 0 }]),
+      member.role === 'host'
+        ? this.db
+            .select({ n: count() })
+            .from(eventJoinRequests)
+            .where(and(eq(eventJoinRequests.eventId, event.id), isNull(eventJoinRequests.declinedAt)))
         : Promise.resolve([{ n: 0 }]),
     ]);
     const limits = limitsOf(event);
@@ -1051,6 +1225,7 @@ export class EventsService {
       limits,
       customPackage: hasCustomLimits(event.plan, event.customLimits),
       turnedAway: away?.n ?? 0,
+      joinRequestCount: waiting?.n ?? 0,
       guestCount,
       memberCount,
       // Slots taken, open email invites included (as the prototype counts them).
@@ -1070,9 +1245,9 @@ export class EventsService {
   }
 
   /** Guests: their own request. Hosts: how many are waiting. */
-  private async refillState({ id: eventId, startsAt }: { id: string; startsAt: Date | null }, member: MemberRow) {
+  private async refillState({ id: eventId, startsAt, endsAt }: { id: string; startsAt: Date | null; endsAt: Date | null }, member: MemberRow) {
     if (member.role === 'host') {
-      if (shootingPhase('host', startsAt) === 'closed') return { refillStatus: null, pendingRefillCount: 0 };
+      if (shootingPhase('host', { startsAt, endsAt }) === 'closed') return { refillStatus: null, pendingRefillCount: 0 };
       const [waiting] = await this.db
         .select({ n: count() })
         .from(shotRefillRequests)

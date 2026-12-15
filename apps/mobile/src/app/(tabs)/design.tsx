@@ -9,7 +9,9 @@ import {
   type EventImageKind,
   type EventTheme,
   type UpdateEventInput,
+  ownColorsOf,
   planWith,
+  type OwnColors,
   type Plan,
 } from '@eventshare/shared';
 import { Image } from 'expo-image';
@@ -22,18 +24,18 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { toast } from '@/components/toast';
 import { LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
-import { DateField, middayOf } from '@/features/events/date-field';
+import { DateField } from '@/features/events/date-field';
 import { EventBadge } from '@/features/events/event-card';
 import { frameInk, TemplateFrame } from '@/features/events/frame-templates';
 import { HostHeader } from '@/features/events/event-header';
-import { AccentPicker, FontGrid, FramePicker, LookPicker, opensAt, ThemeGrid } from '@/features/events/look-pickers';
+import { ColorPicker, FontGrid, FramePicker, LookPicker, opensAt, ThemeGrid } from '@/features/events/look-pickers';
 import { PlanLock, planOf, unlock } from '@/features/events/plan';
 import { pickEventImage } from '@/features/events/event-images';
-import { longDate, stampText } from '@/features/events/identity';
+import { longDates, stampText } from '@/features/events/identity';
 import { VenueField, type Venue } from '@/features/events/venue-field';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { FilteredImage } from '@/features/gallery/photo-filters';
-import { usePhotos, useUpdateEvent } from '@/services/api/hooks';
+import { useMe, usePhotos, useUpdateEvent } from '@/services/api/hooks';
 import { DEFAULT_EVENT_THEME, makeStyles, ThemeProvider, useEventLook, useTheme } from '@/theme';
 
 /** Host: how the event looks to every guest. Changes go out as you make them. */
@@ -50,6 +52,9 @@ function Studio({ event }: { event: EventDetail }) {
   const plan = planOf(event);
   const photos = usePhotos(event.id);
   const theme = event.theme ?? DEFAULT_EVENT_THEME;
+  const own = ownColorsOf(event.theme);
+  // Own colours the host has used, this event's included (so they stay to go back to).
+  const saved = useMe().data?.savedColors ?? [];
   const look = useEventLook();
   const [busy, setBusy] = useState<EventImageKind | null>(null);
   const [names, setNames] = useState({
@@ -97,13 +102,12 @@ function Studio({ event }: { event: EventDetail }) {
     if (Object.keys(change).length) save(change);
   }
 
-  /** The camera and the album's opening follow the event's day. */
-  function saveDate(day: Date) {
-    const startsAt = middayOf(day);
-    if (startsAt === event.startsAt) return;
+  /** The camera and the album's opening follow the event's days. */
+  function saveDates(days: { startsAt: string; endsAt: string | null }) {
+    if (days.startsAt === event.startsAt && days.endsAt === event.endsAt) return;
     update.mutate(
-      { startsAt, ...(event.revealMode !== 'live' && { albumOpensAt: opensAt(event.revealMode, startsAt) }) },
-      { onSuccess: () => toast(`Moved to ${longDate(startsAt)}`), onError: (e) => Alert.alert("Couldn't change the date", e.message) },
+      { ...days, ...(event.revealMode !== 'live' && { albumOpensAt: opensAt(event.revealMode, days) }) },
+      { onSuccess: () => toast(`Moved to ${longDates(days)}`), onError: (e) => Alert.alert("Couldn't change the date", e.message) },
     );
   }
 
@@ -145,20 +149,21 @@ function Studio({ event }: { event: EventDetail }) {
       {/* What a guest sees, in the event's look as it is right now. Pinned above the options, so
           every change can be seen as it's made. */}
       <View style={[styles.pinned, previewAway && styles.away]}>
-        <View style={styles.preview}>
-          <View style={styles.previewHead}>
-            <Text variant="eyebrow">Guest preview</Text>
-            <View style={styles.row}>
-              <View style={styles.liveDot} />
-              <Text variant="caption" color="muted">
-                Updates guests live
-              </Text>
+        {/* On the event's own page colour, so a background or text colour of the host's shows too. */}
+        <ThemeProvider theme={look}>
+          <View style={[styles.preview, { backgroundColor: look.colors.paper, borderColor: look.colors.line }]}>
+            <View style={styles.previewHead}>
+              <Text variant="eyebrow">Guest preview</Text>
+              <View style={styles.row}>
+                <View style={styles.liveDot} />
+                <Text variant="caption" color="muted">
+                  Updates guests live
+                </Text>
+              </View>
             </View>
-          </View>
-          <ThemeProvider theme={look}>
             <GuestPreview event={event} name={draftName} />
-          </ThemeProvider>
-        </View>
+          </View>
+        </ThemeProvider>
       </View>
       <KeyboardAwareScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={24 + venueList}>
         <Section
@@ -253,9 +258,8 @@ function Studio({ event }: { event: EventDetail }) {
             Date
           </Text>
           <DateField
-            value={event.startsAt ? new Date(event.startsAt) : new Date()}
-            placeholder={event.startsAt ? undefined : 'Add the date'}
-            onChange={saveDate}
+            value={{ startsAt: event.startsAt, endsAt: event.endsAt }}
+            onChange={saveDates}
             inputStyle={styles.field}
           />
           <Text variant="label" style={{ color: colors.accent }}>
@@ -271,16 +275,26 @@ function Studio({ event }: { event: EventDetail }) {
         <Section title="Colour theme">
           <ThemeGrid
             value={theme.preset}
-            onChange={(preset) => setTheme({ preset, accent: null })}
+            own={own}
+            saved={saved}
+            savedLocked={!plan.customColors}
+            onChange={(preset) => setTheme({ preset, accent: null, background: null, text: null })}
+            onPickSaved={(c: OwnColors) =>
+              plan.customColors ? setTheme(c) : unlock('Your own colours', planWith('customColors'), { theme: { ...theme, ...c } })
+            }
           />
-          {plan.customLook || theme.accent ? (
-            <AccentPicker preset={theme.preset} value={theme.accent} onChange={(accent) => setTheme({ accent })} />
+          {plan.customColors || own ? (
+            <ColorPicker
+              preset={theme.preset}
+              value={own ?? { accent: null, background: null, text: null }}
+              onChange={(c) => setTheme(c)}
+            />
           ) : (
             <View style={styles.row}>
               <Text variant="caption" color="muted" style={styles.flexText}>
-                Your own colour
+                Your own accent, background and text colours
               </Text>
-              <PlanLock plan={planWith('customLook')} what="Your own colour" />
+              <PlanLock plan={planWith('customColors')} what="Your own colours" />
             </View>
           )}
         </Section>
@@ -340,7 +354,7 @@ function GuestPreview({ event, name }: { event: EventDetail; name: string }) {
         <View style={styles.previewText}>
           {event.startsAt && (
             <Text variant="eyebrow" style={styles.previewDate}>
-              {longDate(event.startsAt)}
+              {longDates(event)}
             </Text>
           )}
           <Text variant="h1" numberOfLines={2} style={styles.white}>
