@@ -14,7 +14,7 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "23",
+      "buildNumber": "24",
       "usesAppleSignIn": true,
       "associatedDomains": [
         "applinks:klickers.app"
