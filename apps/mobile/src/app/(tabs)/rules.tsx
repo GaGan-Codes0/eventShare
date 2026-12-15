@@ -52,7 +52,7 @@ function RulesBody({ event }: { event: EventDetail }) {
     ...CUSTOM_GUEST_PHOTO_LIMITS.filter((n) => n <= plan.maxGuestShots),
     ...(event.guestPhotoLimit === null ? [null] : []),
   ];
-  // The bigger rolls only a custom package has: one locked "75+" chip says so, on every package.
+  // The bigger rolls only a custom package has: one locked "50+" chip (more than the biggest package roll) says so, on every package.
   const biggestRoll = Math.max(plan.maxGuestShots, PLANS.branded.maxGuestShots);
   const nextCustomRoll = CUSTOM_GUEST_PHOTO_LIMITS.find((n) => n > biggestRoll);
 
@@ -143,12 +143,12 @@ function RulesBody({ event }: { event: EventDetail }) {
           {nextCustomRoll && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${nextCustomRoll} or more shots: needs a custom package`}
+              accessibilityLabel={`More than ${biggestRoll} shots: needs a custom package`}
               onPress={() => unlock(`More than ${biggestRoll} shots per guest`, null)}
               style={[styles.shot, styles.shotLocked]}>
               <View style={styles.shotRow}>
                 <Lock size={11} color={colors.muted} />
-                <Text style={[styles.shotText, { fontFamily: fonts.mono, color: colors.muted }]}>{nextCustomRoll}+</Text>
+                <Text style={[styles.shotText, { fontFamily: fonts.mono, color: colors.muted }]}>{biggestRoll}+</Text>
               </View>
               <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
                 {lockName(null)}
@@ -223,7 +223,7 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
   section: { marginTop: space.lg },
   flex: { flex: 1, gap: 2 },
   shots: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  // Five to a row (the usual four and the locked 75+), so none is left stretched on its own line.
+  // Five to a row (the usual four and the locked 50+), so none is left stretched on its own line.
   shot: { flexGrow: 1, flexBasis: '17%', height: 56, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   shotOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   shotLocked: { gap: 1, paddingHorizontal: 4, backgroundColor: colors.field, borderStyle: 'dashed' },
