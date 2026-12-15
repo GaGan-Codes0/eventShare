@@ -20,7 +20,8 @@ function EventGate() {
   const [pendingCode] = useState(takePendingJoin);
   const events = useEvents();
   if (pendingCode) return <Redirect href={{ pathname: '/join-preview', params: { code: pendingCode } }} />;
-  if (events.isPending) return <LoadingState />;
+  // Anything known from last time opens the app; it refreshes there (and says so when it can't).
+  if (events.data) return <Redirect href="/events" />;
   if (events.isError) {
     return (
       <View style={{ flex: 1, justifyContent: 'center' }}>
@@ -33,5 +34,5 @@ function EventGate() {
       </View>
     );
   }
-  return <Redirect href="/events" />;
+  return <LoadingState />;
 }

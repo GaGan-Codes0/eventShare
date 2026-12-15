@@ -5,9 +5,6 @@ import { DB, type Db } from '../db/db.module.js';
 import { eventArchives, eventMembers, events, eventTurnedAway, faceProfiles, photoFaces, photoLikes, photoReports, photos, userBlocks, users } from '../db/schema.js';
 import { StorageService } from '../storage/storage.service.js';
 
-/** How many files are removed from storage at once. */
-const DELETE_CONCURRENCY = 8;
-
 /**
  * Deleting an account (App Store rule 5.1.1(v)): the person, everything they added, and the events
  * they host (with everyone's photos in them). Rows are emptied or marked deleted in one
@@ -78,15 +75,8 @@ export class AccountService {
     });
 
     // Files go after the rows, so a storage hiccup never leaves a half-deleted account.
-    void this.removeFiles(keys);
-  }
-
-  private async removeFiles(keys: string[]) {
-    let failed = 0;
-    for (let i = 0; i < keys.length; i += DELETE_CONCURRENCY) {
-      const results = await Promise.allSettled(keys.slice(i, i + DELETE_CONCURRENCY).map((k) => this.storage.delete(k)));
-      failed += results.filter((r) => r.status === 'rejected').length;
-    }
-    if (failed) this.log.warn(`Account deletion: ${failed} of ${keys.length} files could not be removed`);
+    void this.storage.deleteMany(keys).then((failed) => {
+      if (failed) this.log.warn(`Account deletion: ${failed} of ${keys.length} files could not be removed`);
+    });
   }
 }

@@ -9,6 +9,7 @@ import { Button, LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { planOf } from '@/features/events/plan';
 import { useCurrentEvent } from '@/features/events/use-current-event';
+import { useUpgrade } from '@/features/purchases/use-upgrade';
 import { requestArchive, useArchiveSummary } from '@/services/api/hooks';
 import { makeStyles, ThemeProvider, useCurrentEventTheme, useTheme } from '@/theme';
 
@@ -32,6 +33,7 @@ function DownloadAll() {
   // Downloading everything comes with Celebration: the request is refused below that, so don't make it.
   const included = !event || planOf(event).downloadAll;
   const summary = useArchiveSummary(included ? id : null);
+  const { priceOf, upgrade, picked, working } = useUpgrade();
   const [scope, setScope] = useState<ArchiveScope>('all');
   // Stop asking once the sheet is closed; the server keeps packing regardless.
   const open = useRef(true);
@@ -45,14 +47,22 @@ function DownloadAll() {
   if (!included) {
     const plan = planWith('downloadAll');
     return (
-      <View style={styles.locked}>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
         <Text variant="h2">Download every original</Text>
         <Text color="muted">
           One ZIP with every photo and video in full quality, a folder per person. It comes with {plan.name} and up. Guests can still save photos one
           by one.
         </Text>
-        <Button label="See packages" fullWidth onPress={() => router.replace('/plans')} />
-      </View>
+        {/* Buy it right here: once paid, this sheet turns into the download. */}
+        <Button
+          label={planOf(event).priceInr > 0 ? `Upgrade for ${priceOf(plan)} more` : `Upgrade for ${priceOf(plan)}`}
+          fullWidth
+          loading={picked === plan.id}
+          disabled={working}
+          onPress={() => void upgrade(plan)}
+        />
+        <Button label="See all packages" variant="ghost" fullWidth disabled={working} onPress={() => router.replace('/plans')} />
+      </ScrollView>
     );
   }
   if (!summary.data) return <LoadingState />;
@@ -101,7 +111,7 @@ function DownloadAll() {
         Every photo, <Text variant="h1" emphasis>full quality.</Text>
       </Text>
       <Text variant="caption" color="muted">
-        Originals in a ZIP, in folders by who took them.
+        Originals in a ZIP, in folders by who took them. Hidden photos and ones waiting for review are included.
       </Text>
 
       <View style={styles.group}>
@@ -166,8 +176,7 @@ function DownloadAll() {
 
 const useStyles = makeStyles(({ colors }) => ({
   screen: { flex: 1, backgroundColor: colors.paper },
-  body: { padding: screenPadding, paddingTop: space['3xl'], gap: space.md + 2 },
-  locked: { flex: 1, backgroundColor: colors.paper, padding: screenPadding, paddingTop: space['3xl'], gap: space.md },
+  body: { padding: screenPadding, paddingTop: space['3xl'], paddingBottom: space['3xl'], gap: space.md + 2 },
   flex: { flex: 1, gap: 1 },
   group: { borderRadius: radius.lg + 2, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: 14 },

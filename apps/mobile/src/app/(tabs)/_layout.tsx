@@ -1,12 +1,19 @@
 import type { EventDetail } from '@eventshare/shared';
 import { Tabs } from 'expo-router/js-tabs';
+import { useQueryClient } from '@tanstack/react-query';
+import { CloudOff } from 'lucide-react-native';
 import { useEffect, useRef } from 'react';
+import { Alert, View } from 'react-native';
 
 import { FocusStatusBar } from '@/components/focus-status-bar';
 import { toast } from '@/components/toast';
 import { TabBar } from '@/components/tab-bar';
+import { Button, EmptyState } from '@/components/ui';
+import { forgetEvent, isLeaving } from '@/features/events/leave-event';
+import { backToMyEvents } from '@/features/events/open-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useLiveEvent } from '@/features/gallery/live';
+import { ApiRequestError } from '@/services/api/client';
 import { ThemeProvider, useCurrentEventTheme } from '@/theme';
 
 /**
@@ -15,7 +22,8 @@ import { ThemeProvider, useCurrentEventTheme } from '@/theme';
  */
 export default function EventTabs() {
   const theme = useCurrentEventTheme();
-  const { id, event, managing } = useCurrentEvent();
+  const qc = useQueryClient();
+  const { id, event, managing, query } = useCurrentEvent();
   useLiveEvent(id, event?.memberCount ?? 0);
   // The moment the hosts add shots, say so, wherever the guest is in the event.
   const seen = useRef<{ status: EventDetail['refillStatus']; limit: number | null } | null>(null);
@@ -27,6 +35,35 @@ export default function EventTabs() {
       toast(`The hosts added ${event.photoLimit - before.limit} shots to your roll`);
     }
   }, [event]);
+  // The hosts removed you, or the event was deleted: nothing of it stays on this phone.
+  const gone = query.error instanceof ApiRequestError && query.error.status === 404;
+  const name = event?.name;
+  useEffect(() => {
+    if (!id || !gone || isLeaving(id)) return;
+    forgetEvent(qc, id);
+    Alert.alert(name ? `You’re no longer in ${name}` : 'This event isn’t available', 'The hosts removed you, or the event was deleted.');
+  }, [id, gone, name, qc]);
+
+  // Opened for the first time with no connection: nothing is known about it yet.
+  if (id && !event && query.isError && !gone) {
+    return (
+      <ThemeProvider theme={theme}>
+        <View style={{ flex: 1, justifyContent: 'center', backgroundColor: theme.colors.paper }}>
+          <EmptyState
+            icon={CloudOff}
+            title="Can't connect"
+            message={query.error.message}
+            action={
+              <>
+                <Button label="Try again" variant="secondary" loading={query.isFetching} onPress={() => query.refetch()} />
+                <Button label="Back to my events" variant="ghost" onPress={backToMyEvents} />
+              </>
+            }
+          />
+        </View>
+      </ThemeProvider>
+    );
+  }
   return (
     <ThemeProvider theme={theme}>
       {/* Light status bar text on dark event themes. */}

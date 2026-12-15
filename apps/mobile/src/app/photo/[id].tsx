@@ -1,28 +1,24 @@
-import { REPORT_REASONS, REPORT_REASON_LABEL, type EventDetail, type Page, type Photo } from '@eventshare/shared';
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { REPORT_REASONS, REPORT_REASON_LABEL, type EventDetail, type Photo, type PhotoListFilter } from '@eventshare/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import { Image } from 'expo-image';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Check, Download, Eye, EyeOff, Flag, Heart, Lock, Trash2, UserX, X } from 'lucide-react-native';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { useVideoPlayer, VideoView } from 'expo-video';
-import { ActivityIndicator, Alert, Pressable, Share, StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, Share, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { toast } from '@/components/toast';
 import { initialsOf, Text } from '@/components/ui';
 import { icon, radius, space } from '@/constants/theme';
-import { stampText } from '@/features/events/identity';
 import { ROLE_LABEL } from '@/features/events/roles';
-import { VoicePlayer } from '@/features/capture/voice-player';
-import { FilteredImage } from '@/features/gallery/photo-filters';
+import { useCachedPhoto } from '@/features/gallery/photo-page';
+import { PhotoPager } from '@/features/gallery/photo-pager';
 import { dateAsSavedNow } from '@/features/gallery/saved-date';
-import { stableSource } from '@/features/gallery/stable-image';
 import { SaveSheet } from '@/features/gallery/save-sheet';
-import { usePreferences } from '@/store/preferences';
+import { useGuestView } from '@/store/shell';
 import {
   getDownloadUrl,
   keys,
@@ -52,26 +48,12 @@ function ActionButton({ icon: Icon, label, onPress, busy, filled }: Action) {
   );
 }
 
-/**
- * The photo, wherever it was opened from (album, gallery, a filter, the home strip). Follows the
- * cache, so a like (or approval) shows here at once.
- */
-function useCachedPhoto(eventId: string, id: string) {
-  const qc = useQueryClient();
-  const find = useCallback(() => {
-    for (const [, data] of qc.getQueriesData<InfiniteData<Page<Photo>>>({ queryKey: keys.photos(eventId) })) {
-      const found = data?.pages.flatMap((p) => p.items).find((p) => p.id === id);
-      if (found) return found;
-    }
-    return null;
-  }, [qc, eventId, id]);
-  const subscribe = useCallback((onChange: () => void) => qc.getQueryCache().subscribe(onChange), [qc]);
-  return useSyncExternalStore(subscribe, find);
-}
-
 function PhotoViewer() {
   const styles = useStyles();
-  const { id, eventId } = useLocalSearchParams<{ id: string; eventId: string }>();
+  const { id: opened, eventId, filter } = useLocalSearchParams<{ id: string; eventId: string; filter?: PhotoListFilter }>();
+  /** The one on screen: swiping changes it. */
+  const [id, setId] = useState(opened);
+  const guestView = useGuestView();
   const insets = useSafeAreaInsets();
   const qc = useQueryClient();
   const me = useMe();
@@ -84,12 +66,8 @@ function PhotoViewer() {
   const block = useSetBlocked();
   const [saving, setSaving] = useState(false);
   const [savingMedia, setSavingMedia] = useState(false);
-  const prefs = usePreferences();
-  const [area, setArea] = useState({ width: 0, height: 0 });
-  // The picture's real shape, once it loads (older photos have no stored size).
-  const [loadedRatio, setLoadedRatio] = useState<number | null>(null);
-  const onPhotoLoad = useCallback((w: number, h: number) => w && h && setLoadedRatio(w / h), []);
   const photo = useCachedPhoto(eventId, id);
+  const [found] = useState(Boolean(photo));
 
   /**
    * Leave once. After Delete, Report, Block and the like, the refetch drops the photo from the
@@ -99,15 +77,30 @@ function PhotoViewer() {
   const [closing, setClosing] = useState(false);
   const close = () => setClosing(true);
   // Also leave when opened for a photo that's gone (deleted elsewhere, or no longer yours to see).
-  const shouldLeave = closing || !photo;
+  const shouldLeave = closing || !found;
   useEffect(() => {
     if (shouldLeave) router.back();
   }, [shouldLeave]);
 
-  if (!photo) return null;
-
   const ev: EventDetail | undefined = event.data;
   const isHost = ev?.role === 'host';
+  const pager = <PhotoPager eventId={eventId} event={ev} filter={filter ?? 'all'} guestsOnly={isHost && guestView} id={id} onChange={setId} />;
+  if (!found) return null;
+  // Gone while it was open (the host deleted it, say): the others are still a swipe away.
+  if (!photo) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="light" />
+        <View style={[styles.top, { paddingTop: insets.top + space.sm }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={close} style={styles.close}>
+            <X size={20} color={LIGHT} strokeWidth={icon.stroke} />
+          </Pressable>
+        </View>
+        {pager}
+      </View>
+    );
+  }
+
   const isMine = photo.uploader.id === me.data?.id;
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: keys.photos(eventId) });
@@ -272,28 +265,7 @@ function PhotoViewer() {
         )}
       </View>
 
-      <View style={styles.photoArea} onLayout={(e) => setArea(e.nativeEvent.layout)}>
-        {photo.kind === 'video' && photo.url ? (
-          <VideoPlayer uri={photo.url} />
-        ) : photo.kind === 'voice' && photo.url ? (
-          <VoicePlayer uri={photo.url} durationMs={photo.durationMs ?? 0} style={StyleSheet.absoluteFill} />
-        ) : ev && ev.filter !== 'natural' ? (
-          <FilteredImage uri={photo.previewUrl ?? photo.url} filter={ev.filter} fit="contain" style={StyleSheet.absoluteFill} onLoad={onPhotoLoad} />
-        ) : (
-          <Image
-            source={photo.url ? stableSource(photo.previewUrl ?? photo.url) : undefined}
-            placeholder={photo.thumbUrl ? stableSource(photo.thumbUrl) : undefined}
-            style={StyleSheet.absoluteFill}
-            contentFit="contain"
-            transition={200}
-            onLoad={(e) => onPhotoLoad(e.source.width, e.source.height)}
-            accessibilityLabel={`Photo by ${photo.uploader.name}`}
-          />
-        )}
-        {photo.kind === 'photo' && ev?.dateStamp && prefs.dateStamp && area.width > 0 && (
-          <Text style={[styles.stamp, stampSpot(area, loadedRatio ?? (photo.width && photo.height ? photo.width / photo.height : 4 / 5))]}>{stampText(ev, photo.takenAt ?? photo.createdAt)}</Text>
-        )}
-      </View>
+      {pager}
 
       <View style={[styles.bar, { paddingBottom: insets.bottom + space.md }]}>
         <View style={styles.meta}>
@@ -312,6 +284,11 @@ function PhotoViewer() {
             <Text variant="caption" style={styles.dim}>
               {status}
             </Text>
+            {isHost && photo.pendingReview && Boolean(photo.reportReasons?.length) && (
+              <Text variant="caption" style={styles.light}>
+                Reported by a guest: {photo.reportReasons!.map((r) => REPORT_REASON_LABEL[r].toLowerCase()).join(', ')}
+              </Text>
+            )}
           </View>
           <View style={styles.row} accessibilityLabel={`${photo.likeCount} likes`}>
             <Heart size={14} color={DIM} />
@@ -329,12 +306,6 @@ function PhotoViewer() {
       {saving && photo.kind === 'photo' && <SaveSheet photo={photo} event={ev} onClose={() => setSaving(false)} />}
     </View>
   );
-}
-
-/** A video, played as filmed with the phone's own controls (the event's look is for photos). */
-function VideoPlayer({ uri }: { uri: string }) {
-  const player = useVideoPlayer(uri, (p) => p.play());
-  return <VideoView player={player} style={StyleSheet.absoluteFill} contentFit="contain" nativeControls accessibilityLabel="Video" />;
 }
 
 /**
@@ -363,12 +334,6 @@ async function saveMedia(photo: Photo) {
   }
 }
 
-/** The photo is shown whole (contain), so put the stamp in the picture's own bottom-right corner. */
-function stampSpot(area: { width: number; height: number }, ratio: number) {
-  const shown = area.width / area.height > ratio ? { width: area.height * ratio, height: area.height } : { width: area.width, height: area.width / ratio };
-  return { right: (area.width - shown.width) / 2 + space.md, bottom: (area.height - shown.height) / 2 + space.sm + 2 };
-}
-
 // The viewer is always dark: it's about the photo.
 const LIGHT = '#F4F2DF';
 const DIM = 'rgba(244,242,223,0.7)';
@@ -378,16 +343,6 @@ const useStyles = makeStyles(({ fonts }) => ({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, paddingHorizontal: 14, paddingBottom: space.sm },
   close: { width: 40, height: 40, borderRadius: radius.full, backgroundColor: 'rgba(255,255,255,0.1)', alignItems: 'center', justifyContent: 'center' },
   promptPill: { paddingHorizontal: space.sm + 2, paddingVertical: 6, borderRadius: radius.full, backgroundColor: 'rgba(255,255,255,0.1)' },
-  photoArea: { flex: 1 },
-  stamp: {
-    position: 'absolute',
-    fontFamily: fonts.mono,
-    fontSize: 10,
-    letterSpacing: 1.2,
-    color: 'rgba(255,255,255,0.92)',
-    textShadowColor: 'rgba(0,0,0,0.55)',
-    textShadowRadius: 4,
-  },
   bar: { paddingHorizontal: 18, paddingTop: 14, gap: 14, backgroundColor: 'rgba(23,43,35,0.92)' },
   meta: { flexDirection: 'row', alignItems: 'center', gap: space.sm + 2 },
   flex: { flex: 1, minWidth: 0, gap: 1 },

@@ -208,6 +208,17 @@ export function discardUserItems(userId: string) {
   emit();
 }
 
+/** You left the event, or deleted it: whatever was still waiting for it goes too. */
+export function discardEventItems(eventId: string) {
+  const me = getSessionUser()?.id;
+  const gone = items.filter((i) => i.eventId === eventId && isMine(i, me));
+  if (!gone.length) return;
+  gone.forEach(removeFiles);
+  items = items.filter((i) => !gone.includes(i));
+  persist();
+  emit();
+}
+
 export async function enqueuePhoto(input: {
   eventId: string;
   uri: string;

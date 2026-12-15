@@ -169,6 +169,13 @@
       "when": 1796619606097,
       "tag": "0023_custom_packages",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796890662923,
+      "tag": "0024_event_place",
+      "breakpoints": true
     }
   ]
 }

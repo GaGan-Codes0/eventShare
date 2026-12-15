@@ -1,0 +1,8 @@
+{
+  "name": "camera-check",
+  "version": "1.0.0",
+  "description": "Whether this device has a camera the system's photo screen can open",
+  "main": "index.ts",
+  "license": "UNLICENSED",
+  "private": true
+}

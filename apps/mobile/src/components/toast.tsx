@@ -1,29 +1,45 @@
-import { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
-import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
+import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FullWindowOverlay } from 'react-native-screens';
 
 import { Text } from '@/components/ui';
 import { radius, space } from '@/constants/theme';
 
-/** A short note at the top of the screen ("That was your last shot"). Gone after a few seconds. */
-let show: ((message: string) => void) | null = null;
+/**
+ * A short note ("Cover updated for every guest"), gone after a few seconds. It floats above the tab
+ * bar or the screen's main button; on the camera it goes at the top, clear of the shutter.
+ */
+type Place = 'bottom' | 'top';
+type Note = { message: string; place: Place };
+let show: ((note: Note) => void) | null = null;
 
-export function toast(message: string) {
-  show?.(message);
+export function toast(message: string, place: Place = 'bottom') {
+  show?.({ message, place });
+}
+
+/** Clears the tab bar, and the footer button on screens that have one. */
+const ABOVE_BAR = 84;
+
+/** Over everything, sheets included: on iPhone those sit above the app's own views. */
+function Over({ children }: { children: ReactNode }) {
+  return Platform.OS === 'ios' ? <FullWindowOverlay>{children}</FullWindowOverlay> : children;
 }
 
 /** Mounted once, at the root. */
 export function Toaster() {
   const insets = useSafeAreaInsets();
-  const [message, setMessage] = useState<string | null>(null);
+  const keyboard = useKeyboardState((s) => (s.isVisible ? s.height : 0));
+  const [note, setNote] = useState<Note | null>(null);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    show = (m) => {
+    show = (next) => {
       clearTimeout(timer);
-      setMessage(m);
-      timer = setTimeout(() => setMessage(null), 2800);
+      setNote(next);
+      timer = setTimeout(() => setNote(null), 2800);
     };
     return () => {
       show = null;
@@ -31,15 +47,19 @@ export function Toaster() {
     };
   }, []);
 
-  if (!message) return null;
+  if (!note) return null;
+  const top = note.place === 'top';
+  const spot = top ? { top: insets.top + space.sm } : { bottom: keyboard ? keyboard + space.md : insets.bottom + ABOVE_BAR };
   return (
-    <View pointerEvents="none" style={[styles.wrap, { top: insets.top + space.sm }]}>
-      <Animated.View key={message} entering={FadeInUp.duration(220)} exiting={FadeOutUp.duration(180)} style={styles.toast}>
-        <Text variant="label" align="center" style={styles.text} accessibilityLiveRegion="polite">
-          {message}
-        </Text>
-      </Animated.View>
-    </View>
+    <Over>
+      <View pointerEvents="none" style={[styles.wrap, spot]}>
+        <Animated.View key={note.message} entering={(top ? FadeInUp : FadeInDown).duration(220)} style={styles.toast}>
+          <Text variant="label" align="center" style={styles.text} accessibilityLiveRegion="polite">
+            {note.message}
+          </Text>
+        </Animated.View>
+      </View>
+    </Over>
   );
 }
 

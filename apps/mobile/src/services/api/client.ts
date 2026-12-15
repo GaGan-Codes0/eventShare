@@ -46,6 +46,10 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   if (res.status === 401 && 'Authorization' in auth) void setSession(null);
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as (T & Partial<ApiError>) | null;
+  // A server that doesn't have this route yet. Not "gone": the event or photo is still there.
+  if (res.status === 404 && /^Cannot [A-Z]+ \//.test(data?.message ?? '')) {
+    throw new ApiRequestError(501, 'This isn’t available yet. Please try again in a few days.');
+  }
   if (!res.ok) throw new ApiRequestError(res.status, data?.message ?? 'Something went wrong', data?.code);
   return data as T;
 }

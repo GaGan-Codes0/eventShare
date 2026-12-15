@@ -4,6 +4,7 @@ import {
   bigint,
   boolean,
   check,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -79,6 +80,14 @@ export const events = pgTable(
     /** The host's welcome line on the event's home. */
     tagline: text('tagline'),
     location: text('location'),
+    /**
+     * The venue picked from a map search (Apple Maps on iPhone; any map provider later): its full
+     * address and map point, so guests get exact directions. Null when the venue was only typed.
+     * `location` stays the name shown everywhere.
+     */
+    locationAddress: text('location_address'),
+    locationLat: doublePrecision('location_lat'),
+    locationLng: doublePrecision('location_lng'),
     startsAt: timestamp('starts_at', { withTimezone: true }),
     /** One code per event, shared as a link and a QR. Host can rotate it. */
     joinCode: text('join_code').notNull().unique(),

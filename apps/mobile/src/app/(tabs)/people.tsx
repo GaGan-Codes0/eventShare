@@ -12,7 +12,7 @@ import {
   type RemovalReason,
 } from '@eventshare/shared';
 import { router } from 'expo-router';
-import { Aperture, Ban, Check, Mail, MoreHorizontal, Plus, Trash2, UserMinus, UserPlus, X } from 'lucide-react-native';
+import { Aperture, Ban, Check, Lock, Mail, MoreHorizontal, Plus, Trash2, UserMinus, UserPlus, X } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
 import { Alert, Modal, Pressable, RefreshControl, ScrollView, Switch, TextInput, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -22,10 +22,11 @@ import { toast } from '@/components/toast';
 import { Button, initialsOf, LoadingState, Text, TextField } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { HostHeader } from '@/features/events/event-header';
-import { explainLocked, packageName, planOf } from '@/features/events/plan';
+import { packageName, planOf, PlanLock, unlock } from '@/features/events/plan';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useCancelPhotographerInvite, useDecideRefill, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
+import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { makeStyles, useTheme } from '@/theme';
 
 /** Host: the designated photographers (up to 3) and every guest with their shots used. */
@@ -44,6 +45,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const remove = useRemoveMember(event.id);
   const setRole = useSetMemberRole(event.id);
   const invites = usePhotographerInvites(event.id);
+  const pull = usePullToRefresh(() => [members.refetch(), invites.refetch()]);
   const invite = useInvitePhotographer(event.id);
   const cancelInvite = useCancelPhotographerInvite(event.id);
   const refills = useRefillRequests(event.id);
@@ -72,7 +74,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const full = taken >= slots;
   const moreSlots = upgradesFrom(event.plan).find((p) => p.photographers > slots);
   /** Every slot is taken: says so, with the way to more (a bigger package, or a custom one). */
-  const noSlots = () => explainLocked(`More than ${slots} photographer${slots === 1 ? '' : 's'}`, moreSlots ?? null, event);
+  const noSlots = () => unlock(`More than ${slots} photographer${slots === 1 ? '' : 's'}`, moreSlots ?? null);
 
   function answer(request: RefillRequest, allow: boolean) {
     decide.mutate(
@@ -186,13 +188,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={
-          <RefreshControl
-            refreshing={members.isRefetching}
-            onRefresh={() => {
-              void members.refetch();
-              void invites.refetch();
-            }}
-          />
+          <RefreshControl {...pull} />
         }>
         {(refills.data?.length ?? 0) > 0 && (
           <>
@@ -324,6 +320,27 @@ function PeopleBody({ event }: { event: EventDetail }) {
             </View>
           </Pressable>
         ))}
+        {/* Every slot taken: one more, locked, named with the package that has it (or Custom). */}
+        {full && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Add photographer ${slots + 1}: ${moreSlots ? `comes with ${moreSlots.name}` : 'needs a custom package'}`}
+            onPress={noSlots}
+            style={({ pressed }) => [styles.slot, styles.slotLocked, pressed && { backgroundColor: colors.field }]}>
+            <View style={styles.slotIcon}>
+              <Lock size={17} color={colors.muted} />
+            </View>
+            <View style={styles.flex}>
+              <Text variant="bodyStrong" color="muted">
+                Add photographer {slots + 1}
+              </Text>
+              <Text variant="caption" color="muted">
+                {moreSlots ? `${moreSlots.name} has ${moreSlots.photographers}` : 'More with a custom package'}
+              </Text>
+            </View>
+            <PlanLock plan={moreSlots ?? null} what={`More than ${slots} photographer${slots === 1 ? '' : 's'}`} />
+          </Pressable>
+        )}
 
         <View style={styles.guestHead}>
           <Text variant="eyebrow">Guests · {guests.length}</Text>
@@ -634,6 +651,7 @@ const useStyles = makeStyles(({ colors }) => ({
     borderStyle: 'dashed',
     borderColor: colors.lineStrong,
   },
+  slotLocked: { backgroundColor: colors.field },
   slotIcon: { width: 38, height: 38, borderRadius: radius.md, backgroundColor: colors.sage, alignItems: 'center', justifyContent: 'center' },
   refillGive: { flex: 1, height: 40, borderRadius: radius.md, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
   refillNo: { flex: 1, height: 40, borderRadius: radius.md, backgroundColor: colors.field, alignItems: 'center', justifyContent: 'center' },

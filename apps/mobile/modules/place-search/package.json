@@ -1,0 +1,8 @@
+{
+  "name": "place-search",
+  "version": "1.0.0",
+  "description": "Venue suggestions from the phone's own maps (Apple Maps on iPhone)",
+  "main": "index.ts",
+  "license": "UNLICENSED",
+  "private": true
+}

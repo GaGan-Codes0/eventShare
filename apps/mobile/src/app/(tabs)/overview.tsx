@@ -4,10 +4,11 @@ import { ArrowUpRight, Calendar, Check, ChevronRight, Download, Eye, MapPin, Pac
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button, LoadingState, Text } from '@/components/ui';
-import { upgradesFrom, type Plan } from '@eventshare/shared';
+import { HOST_PHOTO_LIMIT, upgradesFrom, type Plan } from '@eventshare/shared';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
 import { HostHeader } from '@/features/events/event-header';
+import { openVenue } from '@/features/events/directions';
 import { longDate } from '@/features/events/identity';
 import { contactForCustomPackage, openPlans, packageName, planOf, PlanTag, shortDate } from '@/features/events/plan';
 import { useShootingPhase } from '@/features/events/shooting-window';
@@ -17,6 +18,7 @@ import { openGuestView } from '@/features/events/open-event';
 import { openPhoto } from '@/features/gallery/album-view';
 import { FilteredImage } from '@/features/gallery/photo-filters';
 import { PhotoCell } from '@/features/gallery/photo-grid';
+import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { useMembers, usePhotographerInvites, usePhotos } from '@/services/api/hooks';
 import { makeStyles, ThemeProvider, useEventLook, useTheme } from '@/theme';
 import { plural } from '@/utils/format';
@@ -29,6 +31,7 @@ export default function Overview() {
   const photos = usePhotos(id);
   const look = useEventLook();
   const closed = useShootingPhase(event) === 'closed';
+  const pull = usePullToRefresh(() => [query.refetch(), photos.refetch()]);
   if (!id) return <NoEventYet title="Overview" />;
   if (!event) return <LoadingState />;
 
@@ -43,13 +46,7 @@ export default function Overview() {
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={
-          <RefreshControl
-            refreshing={query.isRefetching}
-            onRefresh={() => {
-              void query.refetch();
-              void photos.refetch();
-            }}
-          />
+          <RefreshControl {...pull} />
         }>
         <View style={styles.card}>
           {/* The cover is what guests see: the event's own badge and name font. */}
@@ -81,12 +78,18 @@ export default function Overview() {
                 {event.startsAt ? longDate(event.startsAt) : 'No date set'}
               </Text>
             </View>
-            <View style={styles.row}>
+            <Pressable
+              disabled={!event.location}
+              accessibilityRole={event.location ? 'link' : undefined}
+              accessibilityHint={event.location ? 'Opens the venue in Maps' : undefined}
+              hitSlop={8}
+              onPress={() => event.location && openVenue(event.location, event.place)}
+              style={styles.row}>
               <MapPin size={14} color={colors.muted} />
-              <Text variant="caption" color="muted">
+              <Text variant="caption" color="muted" style={event.location ? styles.venueLink : undefined}>
                 {event.location ?? 'Venue to be announced'}
               </Text>
-            </View>
+            </Pressable>
           </View>
         </View>
 
@@ -143,14 +146,14 @@ export default function Overview() {
             <Button label="Download all" leadingIcon={Download} variant="secondary" fullWidth onPress={() => router.push('/download')} />
           </View>
         </View>
-        {/* As in the prototype: the host sees and shoots as guests do, with no shot limit. */}
+        {/* As in the prototype: the host sees and shoots as guests do, on a host's bigger roll. */}
         <Pressable accessibilityRole="button" onPress={openGuestView} style={({ pressed }) => [styles.guestView, pressed && { backgroundColor: colors.field }]}>
           <View style={styles.guestViewIcon}>
             <Eye size={18} color={colors.ink} />
           </View>
           <View style={styles.flex}>
             <Text style={styles.guestViewTitle}>Open guest view</Text>
-            <Text style={styles.guestViewCaption}>See it and shoot as your guests do. No shot limit for hosts.</Text>
+            <Text style={styles.guestViewCaption}>See it and shoot as your guests do. Hosts get {HOST_PHOTO_LIMIT.toLocaleString('en-IN')} shots.</Text>
           </View>
           <ChevronRight size={16} color={colors.ink} />
         </Pressable>
@@ -304,7 +307,7 @@ function Stat({ value, label }: { value: string; label: string }) {
   return (
     <View style={styles.stat}>
       <Text variant="h2">{value}</Text>
-      <Text variant="caption" color="muted">
+      <Text variant="caption" color="muted" numberOfLines={1} adjustsFontSizeToFit>
         {label}
       </Text>
     </View>
@@ -312,6 +315,7 @@ function Stat({ value, label }: { value: string; label: string }) {
 }
 
 const useStyles = makeStyles(({ colors, fonts }) => ({
+  venueLink: { textDecorationLine: 'underline' },
   screen: { flex: 1, backgroundColor: colors.paper },
   body: { padding: screenPadding - 4, paddingBottom: space['3xl'], gap: space.md + 2 },
   flex: { flex: 1 },

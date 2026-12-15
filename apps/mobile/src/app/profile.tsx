@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { Aperture, CalendarClock, Grid3x3, LogOut, Pencil, UserX } from 'lucide-react-native';
+import { Aperture, CalendarClock, ChevronLeft, Grid3x3, Pencil, UserX } from 'lucide-react-native';
 import { Image } from 'expo-image';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
@@ -7,6 +7,7 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Vi
 import { LegalLinks } from '@/components/legal-links';
 import { initialsOf, Text } from '@/components/ui';
 import { radius, space } from '@/constants/theme';
+import { LeaveEventButton } from '@/features/events/leave-event-button';
 import { backToDashboard, backToMyEvents } from '@/features/events/open-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { setGuestView, setShellTab, useGuestView } from '@/store/shell';
@@ -21,8 +22,8 @@ import { defaultTheme, makeStyles, ThemeProvider, useCurrentEventTheme, useTheme
 const ROLE_NAME = { host: 'Host', photographer: 'Designated photographer', member: 'Guest' } as const;
 
 /**
- * You, as in the prototype: who you're signed in as; inside an event, your role there and your
- * roll, and Leave event; then Sign out.
+ * You, as in the prototype: who you're signed in as; inside an event, your role there, your
+ * roll and the ways out; then Sign out.
  */
 function Profile() {
   const { colors } = useTheme();
@@ -187,9 +188,11 @@ function Profile() {
               else backToMyEvents();
             })}
             style={({ pressed }) => [styles.leave, pressed && { opacity: 0.85 }]}>
-            <LogOut size={17} color={colors.ink} />
+            <ChevronLeft size={17} color={colors.ink} />
             <Text style={styles.leaveText}>{hostGuestView ? 'Back to the dashboard' : 'Back to my events'}</Text>
           </Pressable>
+          {/* For good, unlike Back to my events. The host deletes theirs from Rules. */}
+          {event.role !== 'host' && <LeaveEventButton event={event} />}
         </View>
       )}
 

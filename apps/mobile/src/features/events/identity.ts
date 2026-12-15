@@ -31,10 +31,10 @@ export function monogram(e: Named) {
   return initials(e.name);
 }
 
-/** Who's hosting, for "Shot list from …" and the welcome line: the couple, the organizer, or the event. */
+/** Who the welcome note is from: the couple or the organizer. Null when the host hasn't said. */
 export function hostShort(e: Named) {
   if (e.type === 'wedding' && e.partner1 && e.partner2) return `${e.partner1} & ${e.partner2}`;
-  return e.organizer || e.name;
+  return e.organizer?.trim() || null;
 }
 
 const toDate = (iso: string | null) => (iso ? new Date(iso) : null);

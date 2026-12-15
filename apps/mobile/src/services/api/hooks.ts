@@ -27,9 +27,10 @@ import type {
   User,
 } from '@eventshare/shared';
 import { FACE_MODEL, JOIN_CODE_LENGTH } from '@eventshare/shared';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type Query } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
-import { api } from './client';
+import { api, isRetryable } from './client';
 
 export const keys = {
   me: ['me'] as const,
@@ -43,6 +44,10 @@ export const keys = {
   photoList: (id: string, filter: PhotoListFilter) => ['events', id, 'photos', filter] as const,
   blocks: ['me', 'blocks'] as const,
 };
+
+/** No connection: what's on screen is the last we knew, and it's asked for again until it comes. */
+const RECONNECT_EVERY_MS = 10_000;
+const untilConnected = (query: Pick<Query, 'state'>) => (query.state.status === 'error' && isRetryable(query.state.error) ? RECONNECT_EVERY_MS : false);
 
 export function useMe() {
   return useQuery({ queryKey: keys.me, queryFn: () => api<User>('/me') });
@@ -62,7 +67,7 @@ export function useUpdateProfile() {
 }
 
 export function useEvents() {
-  return useQuery({ queryKey: keys.events, queryFn: () => api<EventSummary[]>('/events') });
+  return useQuery({ queryKey: keys.events, queryFn: () => api<EventSummary[]>('/events'), refetchInterval: untilConnected });
 }
 
 export function useEvent(id: string | null) {
@@ -70,7 +75,25 @@ export function useEvent(id: string | null) {
     queryKey: keys.event(id ?? ''),
     queryFn: () => api<EventDetail>(`/events/${id}`),
     enabled: Boolean(id),
+    refetchInterval: untilConnected,
   });
+}
+
+/** How many of your events are fetched ahead of being opened. */
+const READY_EVENTS = 5;
+
+/**
+ * Fetches the first few events you haven't opened yet, so they open at once, and at all when the
+ * venue has no signal. `events` is in the order they matter (byWhen).
+ */
+export function useEventsReady(events: EventSummary[] | undefined) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    for (const { id } of events?.slice(0, READY_EVENTS) ?? []) {
+      if (qc.getQueryData(keys.event(id))) continue;
+      void qc.prefetchQuery({ queryKey: keys.event(id), queryFn: () => api<EventDetail>(`/events/${id}`) });
+    }
+  }, [events, qc]);
 }
 
 export function useMembers(id: string | null) {
@@ -85,7 +108,7 @@ export function useMembers(id: string | null) {
  * Gallery, newest first. New photos arrive through useLiveEvent; the slow full refresh only
  * keeps the signed links of older photos from expiring in a long session.
  */
-export function usePhotos(id: string | null, filter: PhotoListFilter = 'all') {
+export function usePhotos(id: string | null, filter: PhotoListFilter = 'all', options: { refetchOnMount?: boolean } = {}) {
   return useInfiniteQuery({
     queryKey: keys.photoList(id ?? '', filter),
     queryFn: ({ pageParam }) =>
@@ -94,6 +117,8 @@ export function usePhotos(id: string | null, filter: PhotoListFilter = 'all') {
     getNextPageParam: (last) => last.nextCursor,
     enabled: Boolean(id),
     refetchInterval: 20 * 60_000,
+    gcTime: 5 * 60_000,
+    ...options,
   });
 }
 
@@ -110,7 +135,11 @@ export function useCreateEvent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: CreateEventInput) => api<EventDetail>('/events', { body: input }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.events }),
+    onSuccess: (event) => {
+      // Known straight away, so the event opens even if the connection drops right after.
+      qc.setQueryData(keys.event(event.id), event);
+      return qc.invalidateQueries({ queryKey: keys.events });
+    },
   });
 }
 
@@ -118,7 +147,10 @@ export function useJoinEvent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (code: string) => api<EventDetail>('/join', { body: { code } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.events }),
+    onSuccess: (event) => {
+      qc.setQueryData(keys.event(event.id), event);
+      return qc.invalidateQueries({ queryKey: keys.events });
+    },
   });
 }
 

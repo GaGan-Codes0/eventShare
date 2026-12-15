@@ -246,7 +246,7 @@ export default function CameraScreen() {
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       if (shot.kind === 'photo' && left === 1) {
-        toast('That was your last shot. Roll complete');
+        toast('That was your last shot. Roll complete', 'top');
       }
     } catch (err) {
       if (isBlocked(err)) {
@@ -268,7 +268,7 @@ export default function CameraScreen() {
     // A shutter that looks dead is the worst kind of bug: say what's happening instead.
     if (mode !== 'voice' && !ready && recStart === null) {
       if (stalled) return restartCamera();
-      return toast('The camera is still starting');
+      return toast('The camera is still starting', 'top');
     }
     if (mode === 'video') return void toggleVideo();
     if (mode === 'voice') return void toggleVoice();
@@ -278,7 +278,7 @@ export default function CameraScreen() {
   async function toggleVideo() {
     if (!camera.current || !id) return;
     if (recStart !== null) return camera.current.stopRecording();
-    if (videoLeft < MIN_CLIP_MS) return toast('No video time left for this event');
+    if (videoLeft < MIN_CLIP_MS) return toast('No video time left for this event', 'top');
     const micOk = mic?.granted || (await requestMic()).granted;
     if (!micOk) {
       Alert.alert('Microphone is off', 'Allow microphone access for Klickers in Settings to record video with sound.', [
@@ -311,7 +311,7 @@ export default function CameraScreen() {
     if (voice.recording) return finishVoice();
     // The microphone can take seconds to start: a second tap meanwhile must not start it again.
     if (startingVoice.current) return;
-    if (voiceLeft < MIN_CLIP_MS) return toast('No voice-note time left for this event');
+    if (voiceLeft < MIN_CLIP_MS) return toast('No voice-note time left for this event', 'top');
     startingVoice.current = true;
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -380,7 +380,7 @@ export default function CameraScreen() {
     } catch (err) {
       if (stuck) {
         restartCamera();
-        toast('The camera got stuck, so we restarted it. Take the photo again');
+        toast('The camera got stuck, so we restarted it. Take the photo again', 'top');
       } else {
         Alert.alert("Couldn't take the photo", err instanceof Error ? err.message : 'Please try again.');
       }
@@ -457,7 +457,7 @@ export default function CameraScreen() {
   async function addFromLibrary() {
     if (!id || !event || shut) return;
     if (!rollAllowed) {
-      toast('Camera-roll uploads are off for this event');
+      toast('Camera-roll uploads are off for this event', 'top');
       return;
     }
     const videosOk = videoLeft >= MIN_CLIP_MS;
@@ -564,6 +564,8 @@ export default function CameraScreen() {
           .filter((l): l is LensInfo => Boolean(l))
       : [];
 
+  // What's being taken, so the line under the shutter always fits the mode.
+  const things = { photo: 'photos', video: 'videos', voice: 'voice notes' }[mode];
   const note = shut
     ? phase === 'closed'
       ? 'Uploads are closed for this event'
@@ -571,12 +573,12 @@ export default function CameraScreen() {
     : event?.role === 'host'
       ? `You’re the host. ${HOST_PHOTO_LIMIT.toLocaleString('en-US')} shots, no review`
       : event?.role !== 'member'
-        ? 'Your shots skip review and go live instantly'
+        ? `Your ${things} skip review and go live instantly`
         : event.requireReview
-          ? 'The hosts review guest photos before they go live'
+          ? `The hosts review guest ${things} before they go live`
           : !event.albumOpen
             ? lockText(event)
-            : 'Photos appear live for everyone';
+            : `${things.replace(/^./, (c) => c.toUpperCase())} appear live for everyone`;
   const frameWidth = area ? Math.round(Math.min(area.width, (area.height * 3) / 4)) : 0;
   const frame = area ? { width: frameWidth, height: Math.round((frameWidth * 4) / 3) } : styles.frameUnmeasured;
 
@@ -968,7 +970,7 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
   recText: { fontFamily: fonts.mono, fontSize: 13, lineHeight: 16, color: '#FFFFFF' },
   modes: { flexDirection: 'row', justifyContent: 'center', gap: space['2xl'], paddingTop: space.sm },
   modeText: { fontFamily: fonts.mono, fontSize: 12, lineHeight: 16, letterSpacing: 1.4, color: 'rgba(244,242,223,0.55)' },
-  footnote: { alignItems: 'center', paddingHorizontal: space['2xl'], paddingBottom: 10 },
+  footnote: { alignItems: 'center', paddingHorizontal: space['2xl'], paddingBottom: space.xl },
   noteText: { fontSize: 12, lineHeight: 16, color: 'rgba(244,242,223,0.6)' },
   modeOn: { color: '#FFD60A' },
 }));

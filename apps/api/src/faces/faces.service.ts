@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   FACE_MATCH_THRESHOLD,
   type FaceProfileInput,
@@ -9,7 +9,7 @@ import { and, cosineDistance, eq, isNull, lte, sql } from 'drizzle-orm';
 
 import { DB, type Db } from '../db/db.module.js';
 import { faceProfiles, photoFaces, photos } from '../db/schema.js';
-import { EventsService } from '../events/events.service.js';
+import { EventsService, visibleTo } from '../events/events.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { StorageService } from '../storage/storage.service.js';
 
@@ -18,6 +18,10 @@ const PENDING_BATCH = 20;
 
 /** A guest's matches are reused this long: "Me" reloads often, and matching is the costly part. */
 const MATCH_CACHE_SECONDS = 20;
+
+/** Changes whenever a photo's faces are saved, so cached matches don't hide newly read photos. */
+const revKey = (eventId: string) => `faces:rev:${eventId}`;
+const REV_TTL_SECONDS = 60 * 60 * 24 * 7;
 
 /**
  * "Find my photos", the hybrid way: phones make the faceprints (no face model runs here),
@@ -33,43 +37,62 @@ export class FacesService {
   ) {}
 
   /**
-   * The faces found in a photo, sent by the phone that uploaded it (or the host's phone, for
-   * older photos). Replaces any earlier result for the photo; an empty list means "no faces".
+   * The faces found in a photo. The uploader's phone sends them right after upload, and the host
+   * can always (re)send them. Any other member whose phone can see the photo may fill in one
+   * that nobody has read yet (an older photo), but never overwrite one that has been read.
+   * Replaces any earlier result for the photo; an empty list means "no faces".
    */
   async saveFaces(photoId: string, userId: string, input: SaveFacesInput) {
     const photo = await this.db.query.photos.findFirst({ where: and(eq(photos.id, photoId), isNull(photos.deletedAt)) });
     if (!photo) throw new NotFoundException('Photo not found');
-    const { role } = await this.events.requireMember(photo.eventId, userId);
-    if (photo.uploaderId !== userId && role !== 'host') throw new ForbiddenException('Only the uploader or the host can do that');
+    const { event, role } = await this.events.requireMember(photo.eventId, userId);
+    const trusted = photo.uploaderId === userId || role === 'host';
+    if (!trusted) {
+      if (!event.findMyPhotos) throw new ForbiddenException('The hosts haven’t turned on Find my photos');
+      const [seen] = await this.db
+        .select({ id: photos.id })
+        .from(photos)
+        .where(and(eq(photos.id, photoId), visibleTo(event, role, userId)))
+        .limit(1);
+      if (!seen) throw new ForbiddenException('Only the uploader or the host can do that');
+    }
 
     await this.db.transaction(async (tx) => {
-      await tx.delete(photoFaces).where(and(eq(photoFaces.photoId, photoId), eq(photoFaces.model, input.model)));
+      if (trusted) {
+        await tx.delete(photoFaces).where(and(eq(photoFaces.photoId, photoId), eq(photoFaces.model, input.model)));
+        await tx.update(photos).set({ facesScannedAt: new Date() }).where(eq(photos.id, photoId));
+      } else {
+        // Claimed in the same step as the check, so two phones can't both fill it in.
+        const claimed = await tx
+          .update(photos)
+          .set({ facesScannedAt: new Date() })
+          .where(and(eq(photos.id, photoId), isNull(photos.facesScannedAt)))
+          .returning({ id: photos.id });
+        if (claimed.length === 0) throw new ConflictException('This photo’s faces have already been read');
+      }
       if (input.faces.length) {
         await tx.insert(photoFaces).values(
           input.faces.map((f) => ({ photoId, eventId: photo.eventId, model: input.model, embedding: f.embedding, box: f.box })),
         );
       }
-      await tx.update(photos).set({ facesScannedAt: new Date() }).where(eq(photos.id, photoId));
     });
+    // Everyone's cached matches for this event are now out of date.
+    await this.redis.setJson(revKey(photo.eventId), Date.now(), REV_TTL_SECONDS);
     return { faces: input.faces.length };
   }
 
-  /** Host: photos nobody has looked for faces in yet (uploaded before this existed), oldest first. */
-  async pending(eventId: string, hostId: string): Promise<PendingFaceScan[]> {
-    const { event } = await this.events.requireHost(eventId, hostId);
+  /**
+   * Photos nobody has looked for faces in yet (uploaded before Find my photos was on, or whose
+   * uploader's phone couldn't), oldest first. The host gets all of them; anyone else only the
+   * ones they can see, so a guest's phone can catch up the album they're looking at.
+   */
+  async pending(eventId: string, userId: string): Promise<PendingFaceScan[]> {
+    const { event, role } = await this.events.requireMember(eventId, userId);
     if (!event.findMyPhotos) return [];
     const rows = await this.db
       .select({ id: photos.id, key: photos.storageKey })
       .from(photos)
-      .where(
-        and(
-          eq(photos.eventId, eventId),
-          eq(photos.kind, 'photo'),
-          eq(photos.status, 'ready'),
-          isNull(photos.deletedAt),
-          isNull(photos.facesScannedAt),
-        ),
-      )
+      .where(and(visibleTo(event, role, userId), eq(photos.kind, 'photo'), isNull(photos.facesScannedAt)))
       .orderBy(photos.createdAt)
       .limit(PENDING_BATCH);
     return Promise.all(rows.map(async (r) => ({ id: r.id, url: await this.storage.presignDownload(r.key) })));
@@ -112,8 +135,9 @@ export class FacesService {
       where: and(eq(faceProfiles.eventId, eventId), eq(faceProfiles.userId, userId)),
     });
     if (!profile) return [];
-    // A new selfie changes the key, so it never gets the old selfie's matches.
-    const cacheKey = `faces:${eventId}:${userId}:${profile.consentedAt.getTime()}`;
+    // A new selfie changes the key, so it never gets the old selfie's matches; so do newly read photos.
+    const rev = (await this.redis.getJson<number>(revKey(eventId))) ?? 0;
+    const cacheKey = `faces:${eventId}:${userId}:${profile.consentedAt.getTime()}:${rev}`;
     const cached = await this.redis.getJson<string[]>(cacheKey);
     if (cached) return cached;
 

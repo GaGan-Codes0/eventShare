@@ -42,7 +42,7 @@ export function EventCard({ event, onPress }: { event: EventSummary; onPress: ()
   const meta = [
     shortDate(event.startsAt),
     plural(event.photoCount, 'photo'),
-    plural(Math.max(0, event.memberCount - 1), 'guest'),
+    plural(event.guestCount, 'guest'),
     ROLE_LABEL[event.role],
   ]
     .filter(Boolean)

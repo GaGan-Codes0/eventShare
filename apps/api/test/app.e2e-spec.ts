@@ -92,13 +92,18 @@ describe('core flow (e2e)', () => {
     await http().get(`/events/${eventId}`).set(as(guest)).expect(404);
 
     const preview = await http().get(`/join/${joinCode}`).set(as(guest)).expect(200);
-    expect(preview.body).toMatchObject({ name: 'Riya & Arjun', memberCount: 1 });
+    expect(preview.body).toMatchObject({ name: 'Riya & Arjun', memberCount: 1, membership: null });
+    // The host scanning their own code is told they're already in it.
+    expect((await http().get(`/join/${joinCode}`).set(as(host)).expect(200)).body.membership).toEqual({ eventId, role: 'host' });
 
     // Codes are 6 digits; spaces and dashes don't matter.
     expect(joinCode).toMatch(/^\d{6}$/);
     const loose = `${joinCode.slice(0, 3)} ${joinCode.slice(3)}`;
     const joined = await http().post('/join').set(as(guest)).send({ code: loose }).expect(201);
     expect(joined.body).toMatchObject({ role: 'member', memberCount: 2 });
+    expect((await http().get(`/join/${joinCode}`).set(as(guest)).expect(200)).body.membership).toEqual({ eventId, role: 'member' });
+    // Joining again changes nothing: same membership, same count.
+    expect((await http().post('/join').set(as(guest)).send({ code: joinCode }).expect(201)).body).toMatchObject({ role: 'member', memberCount: 2 });
 
     // Upload: ticket → PUT both files straight to storage → complete.
     const clientUploadId = randomUUID();
@@ -630,6 +635,36 @@ describe('core flow (e2e)', () => {
     expect(album.body.items.map((p: { kind: string }) => p.kind).sort()).toEqual(['video', 'voice']);
   });
 
+  it('keeps a venue picked from a map with its address and point, and drops it when the venue is retyped', async () => {
+    const http = () => request(app.getHttpServer());
+    const place = { address: 'Lake Pichola, Udaipur, Rajasthan 313001, India', latitude: 24.5754, longitude: 73.6802 };
+    const created = await http()
+      .post('/events')
+      .set(as(host))
+      .send({ name: 'Venue test', location: 'Taj Lake Palace', place })
+      .expect(201);
+    const eventId = created.body.id as string;
+    expect(created.body.location).toBe('Taj Lake Palace');
+    expect(created.body.place).toEqual(place);
+    // Guests see it before joining, on the preview.
+    expect((await http().get(`/join/${created.body.joinCode}`).set(as(host)).expect(200)).body.place).toEqual(place);
+
+    // A newly typed venue name without a pick drops the old map point.
+    const typed = await http().patch(`/events/${eventId}`).set(as(host)).send({ location: 'Nani’s house' }).expect(200);
+    expect(typed.body.location).toBe('Nani’s house');
+    expect(typed.body.place).toBeNull();
+
+    // Picking again sets both; clearing the venue clears the place with it.
+    const picked = await http().patch(`/events/${eventId}`).set(as(host)).send({ location: 'Taj Lake Palace', place }).expect(200);
+    expect(picked.body.place).toEqual(place);
+    const cleared = await http().patch(`/events/${eventId}`).set(as(host)).send({ location: null, place }).expect(200);
+    expect(cleared.body.location).toBeNull();
+    expect(cleared.body.place).toBeNull();
+
+    // A point off the globe is refused.
+    await http().patch(`/events/${eventId}`).set(as(host)).send({ location: 'Nowhere', place: { ...place, latitude: 91 } }).expect(400);
+  });
+
   it('finds my photos from faceprints the phones made, only with consent and the host switch on', async () => {
     const http = () => request(app.getHttpServer());
     const MODEL = 'sface-2021dec-int8';
@@ -666,13 +701,15 @@ describe('core flow (e2e)', () => {
     const devOnly = await upload(host); // Dev
     const ashaOnly = await upload(g); // Asha, taken by the guest
     const older = await upload(host); // no faces sent yet
+    const hiddenOlder = await upload(host); // no faces sent yet, and hidden from guests
+    await http().patch(`/photos/${hiddenOlder}`).set(as(host)).send({ visibility: 'hidden' }).expect(200);
 
     const faces = (prints: number[][]) => ({ model: MODEL, faces: prints.map((embedding, i) => ({ box: [0.1 * i, 0.1, 0.2, 0.3], embedding })) });
     await http().put(`/photos/${both}/faces`).set(as(host)).send(faces([noisy(asha, 1), noisy(dev, 2)])).expect(200);
     await http().put(`/photos/${devOnly}/faces`).set(as(host)).send(faces([noisy(dev, 3)])).expect(200);
     await http().put(`/photos/${ashaOnly}/faces`).set(as(g)).send(faces([noisy(asha, 4)])).expect(200);
-    // Only the uploader (or the host) can say what's in a photo; prints must be the right size.
-    await http().put(`/photos/${both}/faces`).set(as(g)).send(faces([asha])).expect(403);
+    // Only the uploader (or the host) can change what's in a photo once it's been read; prints must be the right size.
+    await http().put(`/photos/${both}/faces`).set(as(g)).send(faces([asha])).expect(409);
     await http().put(`/photos/${both}/faces`).set(as(host)).send({ model: MODEL, faces: [{ box: [0, 0, 1, 1], embedding: [1, 2, 3] }] }).expect(400);
 
     // On by default; while the host has it off, nobody can opt in.
@@ -680,17 +717,23 @@ describe('core flow (e2e)', () => {
     await http().patch(`/events/${eventId}`).set(as(host)).send({ findMyPhotos: false }).expect(200);
     await http().put(`/events/${eventId}/face-profile`).set(as(g)).send({ model: MODEL, embedding: asha, consent: true }).expect(403);
     await http().patch(`/events/${eventId}`).set(as(host)).send({ findMyPhotos: true }).expect(200);
-    // The host's phone is handed the older photos to look at.
+    // The host's phone is handed all the older photos to look at; a guest's phone only the ones they can see.
     const pending = await http().get(`/events/${eventId}/faces/pending`).set(as(host)).expect(200);
-    expect(pending.body.map((p: { id: string }) => p.id)).toEqual([older]);
-    await http().get(`/events/${eventId}/faces/pending`).set(as(g)).expect(403);
+    expect(pending.body.map((p: { id: string }) => p.id)).toEqual([older, hiddenOlder]);
+    const guestPending = await http().get(`/events/${eventId}/faces/pending`).set(as(g)).expect(200);
+    expect(guestPending.body.map((p: { id: string }) => p.id)).toEqual([older]);
+    // So a guest's phone can fill in an older photo, once, but not one they can't see.
+    await http().put(`/photos/${hiddenOlder}/faces`).set(as(g)).send(faces([asha])).expect(403);
+    await http().put(`/photos/${older}/faces`).set(as(g)).send(faces([noisy(asha, 5)])).expect(200);
+    await http().put(`/photos/${older}/faces`).set(as(g)).send(faces([])).expect(409);
+    expect((await http().get(`/events/${eventId}/faces/pending`).set(as(g)).expect(200)).body).toEqual([]);
 
     // Consent is required; then the guest's selfie finds the photos Asha is in, and not Dev's.
     await http().put(`/events/${eventId}/face-profile`).set(as(g)).send({ model: MODEL, embedding: asha }).expect(400);
     await http().put(`/events/${eventId}/face-profile`).set(as(g)).send({ model: MODEL, embedding: noisy(asha, 9), consent: true }).expect(204);
     expect((await http().get(`/events/${eventId}`).set(as(g)).expect(200)).body.hasFaceProfile).toBe(true);
     const mine = await http().get(`/events/${eventId}/photos?filter=me`).set(as(g)).expect(200);
-    expect(mine.body.items.map((p: { id: string }) => p.id).sort()).toEqual([both, ashaOnly].sort());
+    expect(mine.body.items.map((p: { id: string }) => p.id).sort()).toEqual([both, ashaOnly, older].sort());
 
     // Opting out, or the host switching it off, deletes the print.
     await http().delete(`/events/${eventId}/face-profile`).set(as(g)).expect(204);
@@ -827,7 +870,8 @@ describe('core flow (e2e)', () => {
         .post(`/events/${eventId}/photos/uploads`)
         .set(as(user))
         .send({ clientUploadId: randomUUID(), contentType: 'image/jpeg', byteSize: original.length, thumbByteSize: thumb.length, ...extra });
-    const moveTo = (n: number) => http().patch(`/events/${eventId}`).set(as(host)).send({ startsAt: hours(n) }).expect(200);
+    // Straight in the database: hosts can't move an event into the past.
+    const moveTo = (n: number) => app.get<Db>(DB).update(eventsTable).set({ startsAt: new Date(hours(n)) }).where(eq(eventsTable.id, eventId));
 
     // Before the event day: guests wait, the host can try it out.
     expect((await shoot(g).expect(403)).body.code).toBe('SHOOTING_NOT_OPEN');
@@ -850,6 +894,83 @@ describe('core flow (e2e)', () => {
     await moveTo(-86); // closed a day and more ago: even a stuck photo is too late
     await shoot(g, { takenAt: hours(-30) }).expect(403);
   });
+
+  it('makes and moves events to today or later only', async () => {
+    const http = () => request(app.getHttpServer());
+    const hours = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
+    const h = `date${run}`;
+    await http().post('/events').set(as(h)).send({ name: 'Yesterday', startsAt: hours(-13) }).expect(400);
+    const created = await http().post('/events').set(as(h)).send({ name: 'Today', startsAt: hours(-11) }).expect(201);
+    const eventId = created.body.id as string;
+    const patch = (body: object) => http().patch(`/events/${eventId}`).set(as(h)).send(body);
+    const moveTo = (n: number) => app.get<Db>(DB).update(eventsTable).set({ startsAt: new Date(hours(n)) }).where(eq(eventsTable.id, eventId));
+
+    const later = hours(24 * 20);
+    expect((await patch({ startsAt: later }).expect(200)).body.startsAt).toBe(later);
+    await patch({ startsAt: hours(-13) }).expect(400);
+
+    // Finished with nothing in it (made on the wrong day): it can still be moved.
+    await moveTo(-80);
+    const back = (await patch({ startsAt: hours(0) }).expect(200)).body.startsAt as string;
+    await patch({ startsAt: back, tagline: 'Same day' }).expect(200);
+
+    // Finished with photos: the date stays, everything else can still change.
+    await http()
+      .post(`/events/${eventId}/photos/uploads`)
+      .set(as(h))
+      .send({ clientUploadId: randomUUID(), contentType: 'image/jpeg', byteSize: original.length, thumbByteSize: thumb.length })
+      .expect(201);
+    await moveTo(-80);
+    await patch({ startsAt: hours(48) }).expect(400);
+    await patch({ tagline: 'Thank you all' }).expect(200);
+  });
+
+  it('lets a guest leave and come back, and the host delete the event for everyone', async () => {
+    const http = () => request(app.getHttpServer());
+    const h = `delhost${run}`;
+    const g = `delg${run}`;
+    const created = await http().post('/events').set(as(h)).send({ name: 'Short party' }).expect(201);
+    const { id: eventId, joinCode } = created.body as { id: string; joinCode: string };
+    await http().post('/join').set(as(g)).send({ code: joinCode }).expect(201);
+    const ticket = await http()
+      .post(`/events/${eventId}/photos/uploads`)
+      .set(as(g))
+      .send({ clientUploadId: randomUUID(), contentType: 'image/jpeg', byteSize: original.length, thumbByteSize: thumb.length })
+      .expect(201);
+    for (const [target, bytes] of [
+      [ticket.body.original, original],
+      [ticket.body.thumb, thumb],
+    ] as const) {
+      await fetch(target.url, { method: 'PUT', headers: target.headers, body: new Uint8Array(bytes) });
+    }
+    await http().post(`/photos/${ticket.body.photoId}/complete`).set(as(g)).expect(201);
+    const album = async () => (await http().get(`/events/${eventId}/photos`).set(as(h)).expect(200)).body.items as { id: string }[];
+
+    // Hosts don't leave, guests don't delete, outsiders can do neither.
+    await http().post(`/events/${eventId}/leave`).set(as(h)).expect(400);
+    await http().delete(`/events/${eventId}`).set(as(g)).expect(403);
+    await http().post(`/events/${eventId}/leave`).set(as(outsider)).expect(404);
+    await http().delete(`/events/${eventId}`).set(as(outsider)).expect(404);
+
+    await http().post(`/events/${eventId}/leave`).set(as(g)).expect(204);
+    await http().get(`/events/${eventId}`).set(as(g)).expect(404);
+    expect((await http().get('/events').set(as(g)).expect(200)).body).toEqual([]);
+    expect(await album()).toHaveLength(1); // their photo stays
+    expect((await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body.guestCount).toBe(0);
+    // Back with the code, with the shots they'd already used still used.
+    expect((await http().post('/join').set(as(g)).send({ code: joinCode }).expect(201)).body.photosUsed).toBe(1);
+
+    await http().delete(`/events/${eventId}`).set(as(h)).expect(204);
+    for (const u of [h, g]) {
+      await http().get(`/events/${eventId}`).set(as(u)).expect(404);
+      expect((await http().get('/events').set(as(u)).expect(200)).body).toEqual([]);
+    }
+    await http().get(`/join/${joinCode}`).set(as(g)).expect(404);
+    await http().get(`/photos/${ticket.body.photoId}/download`).set(as(g)).expect(404);
+    await http().delete(`/events/${eventId}`).set(as(h)).expect(404);
+    // The files go too.
+    await expect.poll(async () => (await fetch(new URL(ticket.body.original.url).href.split('?')[0]!)).ok, { timeout: 10_000 }).toBe(false);
+  }, 60_000);
 
   it('limits password guessing per account, not per Wi-Fi network', async () => {
     const http = () => request(app.getHttpServer());
@@ -982,6 +1103,11 @@ describe('core flow (e2e)', () => {
     // Gone for the reporter and (back in review) for other guests; the host sees it in the review queue; its owner still sees it.
     expect(await album(a)).not.toContain(p1);
     expect(await album(h, 'review')).toContain(p1);
+    // The host is told why (never by whom); the photo's owner isn't told at all.
+    const reasonsFor = async (user: string) =>
+      ((await http().get(`/events/${eventId}/photos`).set(as(user)).expect(200)).body.items as { id: string; reportReasons?: string[] }[]).find((p) => p.id === p1)?.reportReasons;
+    expect(await reasonsFor(h)).toEqual(['harassment']);
+    expect(await reasonsFor(b)).toBeUndefined();
     expect(await album(b)).toContain(p1);
     // The host approves: back for everyone else, but never again for the person who reported it.
     await http().patch(`/photos/${p1}`).set(as(h)).send({ approved: true }).expect(200);

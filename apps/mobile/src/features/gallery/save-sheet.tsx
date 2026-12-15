@@ -5,6 +5,7 @@ import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import { Check } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { captureRef } from 'react-native-view-shot';
 
 import { Banner, Button, Text } from '@/components/ui';
@@ -29,6 +30,7 @@ export function SaveSheet({ photo, event, onClose }: Props) {
   const styles = useStyles();
   const prefs = usePreferences();
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [local, setLocal] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ratio, setRatio] = useState(photo.width && photo.height ? photo.width / photo.height : 4 / 3);
@@ -142,7 +144,8 @@ export function SaveSheet({ photo, event, onClose }: Props) {
 
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
+      <View style={styles.screen}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
         <Text variant="eyebrow">Save to your phone</Text>
         <Text variant="h2">What would you like to keep?</Text>
 
@@ -225,11 +228,13 @@ export function SaveSheet({ photo, event, onClose }: Props) {
         )}
         {error && <Banner tone="danger">{error}</Banner>}
 
-        <View style={styles.actions}>
-          <Button label="Save" fullWidth disabled={nothing || !ready} loading={saving} onPress={save} />
-          <Button label="Cancel" variant="ghost" fullWidth onPress={onClose} />
-        </View>
       </ScrollView>
+      {/* Always in view, however many copies there are to look at above. */}
+      <View style={[styles.actions, { paddingBottom: insets.bottom + space.sm }]}>
+        <Button label="Save" fullWidth disabled={nothing || !ready} loading={saving} onPress={save} />
+        <Button label="Cancel" variant="ghost" fullWidth onPress={onClose} />
+      </View>
+      </View>
     </Modal>
   );
 }
@@ -252,7 +257,8 @@ function Option({ title, caption, checked, onPress }: { title: string; caption: 
 
 const useStyles = makeStyles(({ colors }) => ({
   screen: { flex: 1, backgroundColor: colors.paper },
-  body: { padding: screenPadding, paddingTop: space['2xl'], paddingBottom: space['4xl'], gap: space.md },
+  scroll: { flex: 1 },
+  body: { padding: screenPadding, paddingTop: space['2xl'], paddingBottom: space['2xl'], gap: space.md },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -272,5 +278,5 @@ const useStyles = makeStyles(({ colors }) => ({
   preview: { marginTop: space.sm, overflow: 'hidden', borderRadius: radius.sm },
   off: { opacity: 0.35 },
   loading: { alignItems: 'center', gap: space.sm, paddingVertical: space['2xl'] },
-  actions: { gap: space.sm, marginTop: space.md },
+  actions: { paddingHorizontal: screenPadding, paddingTop: space.md, borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.paper },
 }));

@@ -1,4 +1,5 @@
-import type { EventDetail, Photo, PhotoListFilter } from '@eventshare/shared';
+import type { EventDetail, Photo, PhotoListFilter, ShootingPhase } from '@eventshare/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { Camera, Download, Images, Lock, ScanFace } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
@@ -8,12 +9,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Chips, LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { HostHeader } from '@/features/events/event-header';
+import { useShootingPhase } from '@/features/events/shooting-window';
 import { retryNow } from '@/features/uploads/queue';
 import { useUploadQueue } from '@/features/uploads/use-upload-queue';
-import { useMe, usePhotos } from '@/services/api/hooks';
+import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
+import { keys, useMe, usePhotos } from '@/services/api/hooks';
 import { makeStyles, useTheme } from '@/theme';
 import { plural } from '@/utils/format';
 
+import { forGuests } from './for-guests';
 import { PhotoCell, tileKey, type Tile } from './photo-grid';
 
 const GUEST_FILTERS: { value: PhotoListFilter; label: string }[] = [
@@ -32,8 +36,21 @@ export function lockText(event: Pick<EventDetail, 'revealMode' | 'albumOpensAt'>
   return event.revealMode === 'morning' ? `The album opens ${when}, like collecting prints.` : `The album opens when the event ends (${when}).`;
 }
 
-export function openPhoto(photo: Photo) {
-  router.push({ pathname: '/photo/[id]', params: { id: photo.id, eventId: photo.eventId } });
+/** `filter` is the list it was tapped in: swiping goes through the same one. */
+export function openPhoto(photo: Photo, filter: PhotoListFilter = 'all') {
+  router.push({ pathname: '/photo/[id]', params: { id: photo.id, eventId: photo.eventId, filter } });
+}
+
+/** Why a list is empty, and whether taking a photo now would change that. */
+function emptyText(filter: PhotoListFilter, host: boolean, phase: ShootingPhase): { title: string; message: string; camera?: boolean } {
+  if (filter === 'review') return { title: 'All reviewed', message: 'Nothing is waiting for your OK.' };
+  if (filter === 'hidden') return { title: 'Nothing hidden', message: 'Photos you hide from guests are kept here.' };
+  if (filter === 'me') return { title: 'None yet', message: 'Photos your face is in will show up here as they’re added.' };
+  if (filter === 'photographers') return { title: 'Nothing here yet', message: 'Photos from the designated photographers will appear here.' };
+  if (filter === 'guests') return { title: 'Nothing here yet', message: 'Photos guests take will appear here.' };
+  if (phase === 'closed') return { title: 'No photos', message: 'The camera has closed for this event.' };
+  if (phase === 'early') return { title: 'Nothing here yet', message: 'The camera opens on the day of the event.' };
+  return { title: 'Nothing here yet', message: host ? 'Photos guests take will appear here.' : 'Your shots will appear here.', camera: true };
 }
 
 /**
@@ -51,7 +68,14 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
   // "Me" before you've taken your selfie: show how to start instead of the photos.
   const needsSelfie = filter === 'me' && !event.hasFaceProfile;
   const photos = usePhotos(event.id, filter);
+  const pull = usePullToRefresh(() => {
+    retryNow();
+    return [photos.refetch()];
+  });
   const queue = useUploadQueue(event.id);
+  const phase = useShootingPhase(event);
+  /** The host in guest view: the server sends them everything, guests don't get hidden photos. */
+  const hostAsGuest = !host && event.role === 'host';
   const locked = !host && !event.albumOpen && filter !== 'mine';
 
   const hostFilters = useMemo(() => {
@@ -60,25 +84,34 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
       { value: 'photographers', label: 'Photographers' },
       { value: 'guests', label: 'Guests' },
     ];
-    if (event.requireReview || event.pendingReviewCount > 0) chips.push({ value: 'review', label: `Review · ${event.pendingReviewCount}` });
+    // Stays while you're on it, also after the last one is approved.
+    if (event.requireReview || event.pendingReviewCount > 0 || filter === 'review') chips.push({ value: 'review', label: `Review · ${event.pendingReviewCount}` });
     chips.push({ value: 'hidden', label: 'Hidden' });
     if (event.findMyPhotos) chips.push(ME_FILTER);
     return chips;
-  }, [event.requireReview, event.pendingReviewCount, event.findMyPhotos]);
+  }, [event.requireReview, event.pendingReviewCount, event.findMyPhotos, filter]);
   const guestFilters = useMemo(() => (event.findMyPhotos ? [...GUEST_FILTERS, ME_FILTER] : GUEST_FILTERS), [event.findMyPhotos]);
 
-  // Host: faces in photos from before Find my photos was on are found on this phone, in the background.
+  // Faces in older photos nobody has read yet are found on this phone, in the background: the
+  // host's, and a guest's once they've taken their selfie (so "Me" covers the whole album, not just
+  // photos taken since). Runs again when the album opens, as a guest can then see more.
+  const qc = useQueryClient();
   const [backfilled, setBackfilled] = useState(0);
+  const lookForFaces = event.findMyPhotos && (host || event.hasFaceProfile);
   useEffect(() => {
-    if (!host || !event.findMyPhotos) return;
-    import('@/features/faces/scan').then(({ backfill }) => backfill(event.id, setBackfilled)).catch(() => undefined);
-  }, [host, event.id, event.findMyPhotos]);
+    if (!lookForFaces) return;
+    import('@/features/faces/scan')
+      .then(({ backfill }) => backfill(event.id, setBackfilled))
+      .then(() => qc.invalidateQueries({ queryKey: keys.photoList(event.id, 'me') }))
+      .catch(() => undefined);
+  }, [lookForFaces, event.id, event.albumOpen, qc]);
 
   const tiles = useMemo<Tile[]>(() => {
-    const remote = photos.data?.pages.flatMap((p) => p.items) ?? [];
+    const all = photos.data?.pages.flatMap((p) => p.items) ?? [];
+    const remote = hostAsGuest && filter !== 'mine' ? forGuests(all) : all;
     const local = filter === 'all' || filter === 'mine' ? queue.items.map((item) => ({ kind: 'local' as const, item })) : [];
     return [...local, ...remote.map((photo) => ({ kind: 'remote' as const, photo }))];
-  }, [photos.data, queue.items, filter]);
+  }, [photos.data, queue.items, filter, hostAsGuest]);
 
   const rows = useMemo(() => {
     const out: Tile[][] = [];
@@ -86,11 +119,16 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
     return out;
   }, [tiles]);
 
+  const empty = emptyText(filter, host, phase);
+  const failed = photos.isError && !photos.data;
+
   const header = host ? null : (
     <View style={[styles.guestTop, { paddingTop: insets.top + space.md }]}>
       <Text variant="h1">The album</Text>
       <Text variant="caption" color="muted">
-        {plural(event.photoCount, 'photo')} from {plural(event.memberCount, 'person', 'people')}
+        {event.photoCount
+          ? `${plural(event.photoCount, 'photo')} from ${plural(event.memberCount, 'person', 'people')}`
+          : `No photos yet · ${plural(event.memberCount, 'person', 'people')} in`}
       </Text>
     </View>
   );
@@ -101,19 +139,19 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
       {header}
       <View style={styles.chips}>
         {host ? (
-          <Chips accessibilityLabel="Show" options={hostFilters} value={filter} onChange={setFilter} />
+          <Chips wrap accessibilityLabel="Show" options={hostFilters} value={filter} onChange={setFilter} />
         ) : (
           <Chips accessibilityLabel="Show" options={guestFilters} value={filter} onChange={setFilter} />
         )}
         {host && (
           <View style={styles.captionRow}>
-            <Text variant="caption" color="muted">
+            <Text variant="caption" color="muted" style={styles.flex}>
               {filter === 'all'
-                ? `Latest of ${plural(event.photoCount, 'photo')}`
+                ? `${plural(event.photoCount, 'photo')} live`
                 : needsSelfie
                   ? 'Photos you’re in'
                   : plural(tiles.length, 'photo')}
-              {backfilled > 0 && ` · faces found in ${plural(backfilled, 'older photo')}`}
+              {backfilled > 0 && ` · ${backfilled.toLocaleString('en-IN')} checked for faces`}
             </Text>
             <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push('/download')} style={styles.downloadLink}>
               <Download size={15} color={colors.ink} />
@@ -125,7 +163,8 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
           <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push('/find-me')} style={styles.downloadLink}>
             <ScanFace size={15} color={colors.ink} />
             <Text variant="caption" color="muted">
-              Photos your face is in · <Text variant="label">Change</Text>
+              Photos your face is in{!host && backfilled > 0 && ` · ${backfilled.toLocaleString('en-IN')} checked`} ·{' '}
+              <Text variant="label">Change</Text>
             </Text>
           </Pressable>
         )}
@@ -153,13 +192,7 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
           onEndReached={() => photos.hasNextPage && !photos.isFetchingNextPage && photos.fetchNextPage()}
           onEndReachedThreshold={0.6}
           refreshControl={
-            <RefreshControl
-              refreshing={photos.isRefetching}
-              onRefresh={() => {
-                retryNow();
-                void photos.refetch();
-              }}
-            />
+            <RefreshControl {...pull} />
           }
           ListEmptyComponent={
             locked ? (
@@ -177,11 +210,17 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
                 <View style={[styles.lockIcon, { backgroundColor: colors.sage }]}>
                   <Images size={20} color={colors.primaryText} />
                 </View>
-                <Text variant="h2">Nothing here yet</Text>
-                <Text variant="caption" color="muted">
-                  {host ? 'Photos guests take will appear here.' : 'Your shots will appear here.'}
+                <Text variant="h2" align="center">
+                  {failed ? 'Can’t load photos' : empty.title}
                 </Text>
-                <Button label="Open camera" leadingIcon={Camera} onPress={() => router.navigate('/(tabs)/camera')} style={styles.emptyCta} />
+                <Text variant="caption" color="muted" align="center">
+                  {failed ? photos.error?.message : empty.message}
+                </Text>
+                {failed ? (
+                  <Button label="Try again" variant="secondary" loading={photos.isFetching} onPress={() => photos.refetch()} style={styles.emptyCta} />
+                ) : (
+                  empty.camera && <Button label="Open camera" leadingIcon={Camera} onPress={() => router.navigate('/(tabs)/camera')} style={styles.emptyCta} />
+                )}
               </View>
             )
           }
@@ -189,7 +228,7 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
           renderItem={({ item: row }) => (
             <View style={styles.row}>
               {row.map((t) => (
-                <PhotoCell key={tileKey(t)} tile={t} meId={host ? undefined : me.data?.id} onOpen={openPhoto} filter={event.filter} />
+                <PhotoCell key={tileKey(t)} tile={t} meId={host ? undefined : me.data?.id} onOpen={(p) => openPhoto(p, filter)} filter={event.filter} />
               ))}
               {Array.from({ length: 3 - row.length }, (_, i) => (
                 <View key={i} style={styles.flex} />
@@ -205,7 +244,7 @@ export function AlbumView({ event, host }: { event: EventDetail; host: boolean }
 const useStyles = makeStyles(({ colors }) => ({
   screen: { flex: 1, backgroundColor: colors.paper },
   guestTop: { paddingHorizontal: screenPadding, paddingBottom: space.md, gap: space.xs },
-  captionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  captionRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   downloadLink: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   chips: { paddingHorizontal: screenPadding - 4, paddingTop: space.md, paddingBottom: space.sm, gap: space.sm },
   body: { paddingHorizontal: screenPadding - 4, paddingTop: space.xs, paddingBottom: space['4xl'], gap: space.xs },

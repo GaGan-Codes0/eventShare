@@ -120,7 +120,7 @@ export default function ForgotPassword() {
               onSubmitEditing={sendCode}
               error={error}
             />
-            <Button label="Send code" fullWidth loading={busy} disabled={!email.trim()} onPress={sendCode} />
+            <Button label="Send code" fullWidth loading={busy} disabled={!forgotPasswordSchema.safeParse({ email }).success} onPress={sendCode} />
           </>
         ) : (
           <>

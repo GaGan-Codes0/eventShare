@@ -29,13 +29,13 @@ export function useTheme() {
 
 /**
  * What the open event's screens are drawn in. Guests and photographers see the event in its
- * host's theme; the host's own tools (Overview, Gallery, Design, People, Rules...) always stay in
+ * host's theme, and so does a host looking at it as a guest; the host's own tools (Overview, Gallery, Design, People, Rules...) always stay in
  * eventShare's look, as in the prototype. On host screens the event's look shows only where a
  * guest would see it (its cover, the guest preview, the table card): use `useEventLook()` there.
  */
 export function useCurrentEventTheme() {
-  const { event, isHost } = useCurrentEvent();
-  return isHost ? defaultTheme : themeFor(event?.theme);
+  const { event, managing } = useCurrentEvent();
+  return managing ? defaultTheme : themeFor(event?.theme);
 }
 
 /** The open event's own theme, whoever is looking: for guest-facing previews on host screens. */

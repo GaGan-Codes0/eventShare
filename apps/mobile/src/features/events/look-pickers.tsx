@@ -130,10 +130,10 @@ export function RevealOptions({ value, onChange }: { value: RevealMode; onChange
 }
 
 /**
- * The eight accents plus "your own colour". null means the theme's own accent. The typed colour
- * is applied once it's a full #RRGGBB.
+ * The theme's own colour (null), the eight accents and "your own colour". The typed colour is
+ * applied once it's a full #RRGGBB.
  */
-export function AccentPicker({ value, onChange }: { value: string | null; onChange: (accent: string | null) => void }) {
+export function AccentPicker({ preset, value, onChange }: { preset: ThemePreset; value: string | null; onChange: (accent: string | null) => void }) {
   const { colors, fonts } = useTheme();
   const styles = useStyles();
   const [hex, setHex] = useState(value ?? '');
@@ -150,30 +150,22 @@ export function AccentPicker({ value, onChange }: { value: string | null; onChan
   }
   return (
     <View style={styles.accent}>
-      <View style={styles.spread}>
-        <Text variant="label" style={{ color: colors.accent }}>
-          Accent
-        </Text>
-        {value && (
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={() => onChange(null)}>
-            <Text variant="label" style={{ color: colors.primaryText }}>
-              Use theme accent
-            </Text>
-          </Pressable>
-        )}
-      </View>
+      <Text variant="label" style={[styles.accentLabel, { color: colors.accent }]}>
+        Accent
+      </Text>
       <View style={styles.swatches}>
-        {THEME_ACCENTS.map((c) => {
+        {[null, ...THEME_ACCENTS].map((c) => {
+          // First, and picked until another is: the colour the theme comes with.
           const selected = value === c;
           return (
             <Pressable
-              key={c}
+              key={c ?? 'theme'}
               accessibilityRole="radio"
               accessibilityState={{ selected }}
-              accessibilityLabel={`Accent ${c}`}
+              accessibilityLabel={c ? `Accent ${c}` : 'The theme’s own colour'}
               onPress={() => onChange(c)}
               style={[styles.ring, selected && styles.ringOn]}>
-              <View style={[styles.swatch, { backgroundColor: c }]}>{selected && <Check size={icon.sm} color={colors.white} />}</View>
+              <View style={[styles.swatch, { backgroundColor: c ?? PRESETS[preset].accent }]}>{selected && <Check size={icon.sm} color={colors.white} />}</View>
             </Pressable>
           );
         })}
@@ -238,19 +230,21 @@ export function LookPicker({ value, sample, onChange }: { value: PhotoFilter; sa
 
 const useStyles = makeStyles(({ colors }) => ({
   accent: { gap: space.sm + 2 },
-  spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.xs },
-  swatches: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  ring: { padding: 2, borderRadius: radius.full, borderWidth: 2, borderColor: 'transparent' },
+  accentLabel: { marginTop: space.xs },
+  // All nine on one line, as big as the screen allows.
+  swatches: { flexDirection: 'row', gap: 2 },
+  ring: { flex: 1, maxWidth: 40, aspectRatio: 1, padding: 2, borderRadius: radius.full, borderWidth: 2, borderColor: 'transparent' },
   ringOn: { borderColor: colors.ink },
-  swatch: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  swatch: { flex: 1, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   field: { height: 46, paddingHorizontal: 14, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, fontSize: 15 },
   grid4: { flexDirection: 'row', gap: space.sm },
   quarter: { flex: 1, gap: 6 },
   filterTile: { aspectRatio: 1, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.sage, borderWidth: 2, borderColor: 'transparent' },
   filterOn: { borderColor: colors.primary },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  half: { width: '48.5%' },
-  third: { width: '31.8%' },
+  // Grow to fill the row, so a narrow screen that fits two (not three) leaves no gap on the right.
+  half: { flexGrow: 1, flexBasis: '45%' },
+  third: { flexGrow: 1, flexBasis: '30%' },
   option: { borderRadius: 14, padding: space.sm + 2, gap: 6, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
   optionOn: { borderWidth: 2, borderColor: colors.primary },
   dots: { flexDirection: 'row', gap: 3 },

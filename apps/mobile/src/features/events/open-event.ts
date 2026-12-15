@@ -16,7 +16,7 @@ export function openEvent(id: string, role: EventRole) {
   router.navigate(eventHome(role));
 }
 
-/** Host: see the event and shoot as guests do (no shot limit, no review for the host). */
+/** Host: see the event and shoot as guests do (on the host's bigger roll, with no review). */
 export function openGuestView() {
   setGuestView(true);
   router.navigate('/(tabs)/home');

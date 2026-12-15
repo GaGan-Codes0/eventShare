@@ -1,4 +1,4 @@
-import { limitsFor, PLANS, type EventLimits, type EventSummary, type Plan, type PlanId } from '@eventshare/shared';
+import { limitsFor, PLANS, type EventLimits, type EventSummary, type Plan, type PlanId, type UpdateEventInput } from '@eventshare/shared';
 import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { Lock, Star } from 'lucide-react-native';
@@ -66,21 +66,31 @@ export function contactForCustomPackage(event?: Pick<EventSummary, 'name' | 'pla
 }
 
 /**
- * Tells the host why something is locked and how to get it: the package that includes it, or
- * (past the biggest package) a custom package. Every locked control's tap goes here.
+ * A locked control was tapped: opens the Unlock sheet, which says which package has it and lets
+ * the host buy that package right there (or, past the biggest package, ask for a custom one).
+ * `apply` is what to switch on once they've paid, e.g. the shot count they tapped.
  */
-export function explainLocked(what: string, needs: Plan | null, event?: Parameters<typeof contactForCustomPackage>[0]) {
-  if (needs) {
-    Alert.alert(`${what} comes with ${needs.name}`, `Upgrade this event to ${needs.name} or a bigger package to use it. Guests keep everything they've already taken.`, [
-      { text: 'Not now', style: 'cancel' },
-      { text: 'See packages', onPress: openPlans },
-    ]);
-  } else {
-    Alert.alert(`${what} needs a custom package`, "No package includes it. For large or company events we can set up a custom package: write to us and we'll get back to you.", [
-      { text: 'Not now', style: 'cancel' },
-      { text: 'Contact us', onPress: () => contactForCustomPackage(event) },
-    ]);
-  }
+export function unlock(what: string, needs: Plan | null, apply?: UpdateEventInput) {
+  router.push({
+    pathname: '/unlock',
+    params: { what, plan: needs?.id ?? 'custom', ...(apply ? { apply: JSON.stringify(apply) } : {}) },
+  });
+}
+
+const secs = (ms: number) => `${Math.round(ms / 1000)}-second`;
+
+/** What each package gives, in the order hosts compare them. */
+export function packageFeatures(p: Plan): string[] {
+  return [
+    `${p.maxGuests} guests, up to ${p.maxGuestShots} photos each`,
+    `One ${secs(p.guestVideoMs)} video and a voice message per guest`,
+    `${p.photographers === 1 ? 'One photographer' : `${p.photographers} photographers`}: ${p.photographerPhotos.toLocaleString('en-IN')} photos and ${p.photographerVideos} video${p.photographerVideos === 1 ? '' : 's'}`,
+    'Ready-made themes, Me search and saving photos',
+    ...(p.customLook ? ['Your own colours and fonts'] : []),
+    ...(p.downloadAll ? ['Download every original as a ZIP'] : []),
+    ...(p.branding ? ['Your logo, photo frames and approving photos'] : []),
+    `Gallery open for ${p.accessDays === 365 ? '12 months' : `${p.accessDays} days`}`,
+  ];
 }
 
 /** "₹2,499" */
@@ -93,24 +103,51 @@ export function shortDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-/** A small "🔒 Celebration" pill on something the package doesn't include; tapping it shows the packages. */
-export function PlanLock({ plan }: { plan: Plan }) {
+/** The name a lock shows: the package that has it, or "Custom" when none does. */
+export function lockName(plan: Plan | null) {
+  return plan?.name ?? 'Custom';
+}
+
+/**
+ * A small "🔒 Celebration" pill on something the package doesn't include ("🔒 Custom" when no
+ * package does). Tapping it opens the Unlock sheet for `what`, where the host can buy it; `inert`
+ * when there's no event yet.
+ */
+export function PlanLock({ plan, what, inert }: { plan: Plan | null; what?: string; inert?: boolean }) {
   const { colors } = useTheme();
   const styles = useStyles();
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Comes with ${plan.name}. See packages`} hitSlop={6} onPress={openPlans} style={styles.lock}>
+  const label = plan ? `Comes with ${plan.name}` : 'Needs a custom package';
+  const pill = (
+    <>
       <Lock size={11} color={colors.ink} />
-      <Text style={styles.lockText}>{plan.name}</Text>
+      <Text style={styles.lockText}>{lockName(plan)}</Text>
+    </>
+  );
+  if (inert) {
+    return (
+      <View accessible accessibilityLabel={label} style={styles.lock}>
+        {pill}
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${label}. ${plan ? 'Upgrade' : 'Contact us'}`}
+      hitSlop={6}
+      onPress={() => unlock(what ?? 'This', plan)}
+      style={styles.lock}>
+      {pill}
     </Pressable>
   );
 }
 
 /** A row's note when it's locked: "Comes with Branded Event". */
-export function LockedNote({ plan }: { plan: Plan }) {
+export function LockedNote({ plan, what, inert }: { plan: Plan | null; what?: string; inert?: boolean }) {
   const styles = useStyles();
   return (
     <View style={styles.note}>
-      <PlanLock plan={plan} />
+      <PlanLock plan={plan} what={what} inert={inert} />
     </View>
   );
 }
@@ -118,7 +155,7 @@ export function LockedNote({ plan }: { plan: Plan }) {
 /** How many stars each paid package shows. */
 const STARS: Record<PlanId, number> = { free: 0, party: 1, celebration: 2, branded: 3 };
 
-/** A paid event's package as stars: one for Party, two for Celebration, three for Branded Event. Nothing for Free. */
+/** A paid event's package: its name, after one star for Party, two for Celebration, three for Branded Event. Nothing for Free. */
 export function PlanTag({ event, onCover }: { event: HasPlan; onCover?: boolean }) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -126,10 +163,13 @@ export function PlanTag({ event, onCover }: { event: HasPlan; onCover?: boolean 
   if (!count) return null;
   const color = onCover ? '#273C32' : colors.onPrimary;
   return (
-    <View accessible accessibilityLabel={event.customPackage ? 'Custom package' : `${PLANS[event.plan].name} package`} style={[styles.tag, onCover && styles.tagCover]}>
+    <View accessible accessibilityLabel={event.customPackage ? 'Custom package' : `${packageName(event)} package`} style={[styles.tag, onCover && styles.tagCover]}>
       {Array.from({ length: count }, (_, i) => (
         <Star key={i} size={10} color={color} fill={color} strokeWidth={2} />
       ))}
+      <Text numberOfLines={1} style={[styles.tagText, { color }]}>
+        {packageName(event)}
+      </Text>
     </View>
   );
 }
@@ -151,11 +191,13 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
+    flexShrink: 1,
     alignSelf: 'flex-start',
     paddingHorizontal: 6,
     paddingVertical: 3,
     borderRadius: 999,
     backgroundColor: colors.primary,
   },
+  tagText: { flexShrink: 1, marginLeft: 2, fontFamily: fonts.sansSemiBold, fontSize: 10, lineHeight: 12 },
   tagCover: { backgroundColor: 'rgba(255,255,255,0.92)', paddingHorizontal: 8, paddingVertical: 5 },
 }));

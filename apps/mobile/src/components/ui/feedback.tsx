@@ -73,7 +73,7 @@ export function LoadingState() {
   const { colors } = useTheme();
   const styles = useStyles();
   return (
-    <View style={styles.empty}>
+    <View style={[styles.empty, styles.loading]} accessibilityLabel="Loading">
       <ActivityIndicator color={colors.primary} />
     </View>
   );
@@ -86,5 +86,7 @@ const useStyles = makeStyles(({ colors }) => ({
   banner: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md - 2 },
   bannerText: { flex: 1 },
   empty: { alignItems: 'center', gap: space.md, paddingVertical: space['4xl'], paddingHorizontal: space.lg },
+  // In the middle of whatever room there is.
+  loading: { flexGrow: 1, justifyContent: 'center' },
   emptyMessage: { maxWidth: 280, marginBottom: space.sm },
 }));

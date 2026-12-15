@@ -1,6 +1,6 @@
 import type { EventPreview } from '@eventshare/shared';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Aperture, ArrowRight, Camera, Images, X, type LucideIcon } from 'lucide-react-native';
+import { Aperture, ArrowRight, Camera, CheckCircle2, Images, X, type LucideIcon } from 'lucide-react-native';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -8,9 +8,11 @@ import { FocusStatusBar } from '@/components/focus-status-bar';
 import { Banner, Button, LoadingState, Text } from '@/components/ui';
 import { space } from '@/constants/theme';
 import { EventBadge } from '@/features/events/event-card';
+import { openVenue } from '@/features/events/directions';
 import { inviteLine, longDate } from '@/features/events/identity';
 import { openEvent } from '@/features/events/open-event';
-import { useJoinEvent, useJoinPreview, useMe } from '@/services/api/hooks';
+import { ApiRequestError } from '@/services/api/client';
+import { useEvent, useJoinEvent, useJoinPreview, useMe } from '@/services/api/hooks';
 import { makeStyles, themeFor, ThemeProvider, useTheme } from '@/theme';
 
 /** "You're invited to …", in the host's look: what you get, then Enter the event. */
@@ -33,22 +35,65 @@ function Invited({ code, event }: { code: string; event: EventPreview }) {
   const me = useMe();
   const join = useJoinEvent();
 
-  const shots = event.guestPhotoLimit === null ? 'Unlimited shots' : `${event.guestPhotoLimit} shots on your roll`;
-  const shooters = event.photographers.length;
+  // Already in it (scanned the code again, or the host checking their own card): open it, don't join.
+  const mine = event.membership ?? null;
+  // Their own roll, not the one a new guest would get.
+  const roll = useEvent(mine?.eventId ?? null).data;
+  const shots = roll
+    ? roll.photoLimit === null
+      ? 'Unlimited shots'
+      : `${Math.max(0, roll.photoLimit - roll.photosUsed).toLocaleString('en-IN')} of ${roll.photoLimit.toLocaleString('en-IN')} shots left`
+    : event.guestPhotoLimit === null
+      ? 'Unlimited shots'
+      : `${event.guestPhotoLimit} shots on your roll`;
+  // The photographers besides you (the invite lists first names only).
+  const covering = mine?.role === 'photographer';
+  const self = covering ? event.photographers.indexOf(me.data?.name.split(' ')[0] ?? '') : -1;
+  const photographers = event.photographers.filter((_, i) => i !== self);
+  const shooters = photographers.length;
+  const names = photographers.join(' & ');
+  const photographerRow = covering
+    ? {
+        title: shooters ? `You and ${shooters} other photographer${shooters > 1 ? 's' : ''}` : 'You’re the photographer',
+        caption: shooters ? `Covering the event with ${names}` : 'Covering the whole event',
+      }
+    : {
+        title: shooters ? `${shooters} designated photographer${shooters > 1 ? 's' : ''}` : 'Shared by every guest',
+        caption: shooters ? `${names} ${shooters > 1 ? 'are' : 'is'} covering the whole event` : 'Everyone’s photos land in one album',
+      };
   const reveal = { live: 'Photos appear live for everyone', after: 'The album opens when the event ends', morning: 'The album opens next morning, 9 AM' }[
     event.revealMode
   ];
   const rows: { icon: LucideIcon; title: string; caption: string }[] = [
-    { icon: Camera, title: shots, caption: 'Your own roll for the event' },
+    { icon: Camera, title: shots, caption: mine?.role === 'host' ? 'On your host pass' : 'Your own roll for the event' },
     {
       icon: Aperture,
-      title: shooters ? `${shooters} designated photographer${shooters > 1 ? 's' : ''}` : 'Shared by every guest',
-      caption: shooters ? `${event.photographers.join(' & ')} ${shooters > 1 ? 'are' : 'is'} covering the whole event` : 'Everyone’s photos land in one album',
+      ...photographerRow,
     },
     { icon: Images, title: reveal, caption: event.requireReview ? 'Hosts review guest photos first' : 'Full quality, nothing compressed' },
   ];
 
+  const already = mine
+    ? mine.role === 'host'
+      ? 'You’re hosting this event'
+      : mine.role === 'photographer'
+        ? 'You’re already in this event as a photographer. Your photos are all there.'
+        : 'You’ve already joined this event. Your photos and shots left are all there.'
+    : null;
+
+  // Removed by the host: trying again can't help. A full event can still make room.
+  const shutOut = join.error instanceof ApiRequestError && join.error.status === 403 && join.error.code !== 'EVENT_FULL';
+
   function enter() {
+    if (shutOut) {
+      router.back();
+      return;
+    }
+    if (mine) {
+      router.dismissAll();
+      openEvent(mine.eventId, mine.role);
+      return;
+    }
     join.mutate(code, {
       onSuccess: (detail) => {
         router.dismissAll();
@@ -73,9 +118,22 @@ function Invited({ code, event }: { code: string; event: EventPreview }) {
         <Text variant="display" align="center">
           {event.name}
         </Text>
-        <Text variant="caption" color="muted" align="center">
-          {[event.startsAt && longDate(event.startsAt), event.location].filter(Boolean).join('\n')}
-        </Text>
+        {(event.startsAt || event.location) && (
+          <View>
+            {event.startsAt && (
+              <Text variant="caption" color="muted" align="center">
+                {longDate(event.startsAt)}
+              </Text>
+            )}
+            {event.location && (
+              <Pressable accessibilityRole="link" accessibilityHint="Opens the venue in Maps" hitSlop={8} onPress={() => openVenue(event.location!, event.place)}>
+                <Text variant="caption" color="muted" align="center" style={styles.venueLink}>
+                  {event.location}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        )}
         {event.tagline && (
           <Text align="center" emphasis style={styles.tagline}>
             “{event.tagline}”
@@ -99,17 +157,18 @@ function Invited({ code, event }: { code: string; event: EventPreview }) {
       </ScrollView>
       <View style={[styles.foot, { paddingBottom: insets.bottom + space.md }]}>
         {join.isError && <Banner tone="danger">{join.error.message}</Banner>}
+        {already && <Banner icon={CheckCircle2}>{already}</Banner>}
         <Pressable
           accessibilityRole="button"
           disabled={join.isPending}
           onPress={enter}
           style={({ pressed }) => [styles.enter, (pressed || join.isPending) && { opacity: 0.85 }]}>
           <Text variant="bodyStrong" style={{ color: colors.onPrimary }}>
-            {join.isPending ? 'Joining…' : 'Enter the event'}
+            {mine ? 'Open event' : join.isPending ? 'Joining…' : shutOut ? 'Close' : join.isError ? 'Try again' : 'Enter the event'}
           </Text>
-          <ArrowRight size={18} color={colors.onPrimary} />
+          {!shutOut && <ArrowRight size={18} color={colors.onPrimary} />}
         </Pressable>
-        {me.data && (
+        {me.data && !mine && (
           <Text variant="caption" color="muted" align="center">
             Joining as {me.data.name}
             {me.data.email ? ` · ${me.data.email}` : ''}
@@ -136,6 +195,7 @@ function NotFound({ message }: { message: string }) {
 }
 
 const useStyles = makeStyles(({ colors }) => ({
+  venueLink: { textDecorationLine: 'underline' },
   screen: { flex: 1, backgroundColor: colors.paper },
   top: { height: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center' },
   close: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.sage, alignItems: 'center', justifyContent: 'center' },

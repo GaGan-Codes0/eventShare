@@ -1,17 +1,20 @@
 import type { EventSummary } from '@eventshare/shared';
 import { router } from 'expo-router';
-import { ArrowRight, CalendarDays, Download, Palette, Plus, QrCode, ScanLine, type LucideIcon } from 'lucide-react-native';
+import { ArrowRight, CalendarDays, CloudOff, Download, Palette, Plus, QrCode, ScanLine, type LucideIcon } from 'lucide-react-native';
+import { useMemo } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Avatar, Header, Text } from '@/components/ui';
+import { Avatar, Banner, Header, Text } from '@/components/ui';
 import { FocusStatusBar } from '@/components/focus-status-bar';
 import { screenPadding, space } from '@/constants/theme';
 import { EventCard } from '@/features/events/event-card';
 import { openEvent } from '@/features/events/open-event';
+import { byWhen } from '@/features/events/order';
 import { EventRow } from '@/features/home/event-row';
 import { BigActionCard, JoinCards } from '@/features/home/join-cards';
-import { useEvents, useMe } from '@/services/api/hooks';
+import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
+import { useEvents, useEventsReady, useMe } from '@/services/api/hooks';
 import { setShellTab, useShellTab, type ShellTab } from '@/store/shell';
 import { makeStyles, themeFor, ThemeProvider, useTheme } from '@/theme';
 
@@ -24,7 +27,9 @@ export default function Home() {
   const me = useMe();
   const tab = useShellTab();
   const events = useEvents();
-  const list = events.data ?? [];
+  const pull = usePullToRefresh(() => [events.refetch()]);
+  const list = useMemo(() => byWhen(events.data ?? []), [events.data]);
+  useEventsReady(list);
   const attending = list.filter((e) => e.role !== 'host');
   const hosting = list.filter((e) => e.role === 'host');
   const open = (e: EventSummary) => openEvent(e.id, e.role);
@@ -39,11 +44,14 @@ export default function Home() {
           </Pressable>
         }
       />
+      {events.isError && (
+        <Banner icon={CloudOff}>No connection. You can still open your events and take photos; they’ll upload when you’re back.</Banner>
+      )}
       <ScrollView
         key={tab}
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={events.isRefetching} onRefresh={() => void events.refetch()} />}>
+        refreshControl={<RefreshControl {...pull} />}>
         {tab === 'join' && (
           <>
             <Intro eyebrow={`Hi ${me.data?.name.split(' ')[0] ?? 'there'}`} lead="Join an" emphasis="event." line="Your host shared a QR code or a 6-digit code. Either one gets you in." />

@@ -6,6 +6,8 @@ import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { Button, Text } from '@/components/ui';
+import { cameras } from '../../modules/camera-check';
+
 import { radius, space } from '@/constants/theme';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { useDeleteFaceProfile, useSetFaceProfile } from '@/services/api/hooks';
@@ -35,7 +37,13 @@ function FindMe() {
         setStep({ kind: 'error', message: 'Klickers needs the camera for your selfie. You can allow it in Settings.' });
         return;
       }
-      const shot = await ImagePicker.launchCameraAsync({ cameraType: ImagePicker.CameraType.front, mediaTypes: ['images'], quality: 0.9 });
+      const has = await cameras();
+      if (!has.front && !has.rear) {
+        setStep({ kind: 'error', message: 'This device has no camera for a selfie. Open the event on your phone to do it there.' });
+        return;
+      }
+      const cameraType = has.front ? ImagePicker.CameraType.front : ImagePicker.CameraType.back;
+      const shot = await ImagePicker.launchCameraAsync({ cameraType, mediaTypes: ['images'], quality: 0.9 });
       if (shot.canceled) return;
       uri = shot.assets?.[0]?.uri;
     } catch {

@@ -14,7 +14,7 @@ const ROLE = { host: 'Hosting', photographer: 'Photographer', member: 'Guest' } 
 
 /** "212 photos · 38 guests" for the host; your shots left for everyone else. */
 function rowCaption(e: EventSummary) {
-  if (e.role === 'host') return `${plural(e.photoCount, 'photo')} · ${plural(Math.max(0, e.memberCount - 1), 'guest')}`;
+  if (e.role === 'host') return `${plural(e.photoCount, 'photo')} · ${plural(e.guestCount, 'guest')}`;
   if (e.photoLimit === null) return `${e.photosUsed.toLocaleString('en-US')} shots taken`;
   return `${Math.max(0, e.photoLimit - e.photosUsed)} of ${e.photoLimit.toLocaleString('en-US')} shots left`;
 }

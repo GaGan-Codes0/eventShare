@@ -159,7 +159,7 @@ All shared components live in `src/components/ui/`. Build screens from these; do
 - Haptics: light impact on the shutter and on successful upload; warning haptic on destructive confirms.
 - Honor **Reduce Motion**: no scaling or pulsing, cross-fades only.
 - Images fade in over a `sage` placeholder (blurhash once the backend provides it); never pop in.
-- **Nothing is ever silently disabled.** A control that can't be used right now still answers a tap with the reason and the way forward ("50 shots come with Celebration" → See packages; "Needs a custom package" → Contact us), or sits next to visible text that explains it. A lock icon or dimming alone is never enough.
+- **Nothing is ever silently disabled.** A control that can't be used right now still answers a tap with the reason and the way forward ("50 shots come with Celebration" → an Upgrade button that buys it right there and switches it on; "Needs a custom package" → Contact us), or sits next to visible text that explains it. A lock icon or dimming alone is never enough.
 - Anything slow (a capture, a camera starting, a video being checked) shows that it's working, and gives up with a "try again" rather than hanging.
 
 ---

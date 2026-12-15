@@ -33,7 +33,7 @@ import { and, count, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'dr
 import sharp from 'sharp';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventMembers, photoLikes, photoReports, photos, users } from '../db/schema.js';
+import { eventMembers, events, photoLikes, photoReports, photos, users } from '../db/schema.js';
 import { albumOpen, EventsService, visibleTo } from '../events/events.service.js';
 import { FacesService } from '../faces/faces.service.js';
 import { MailService } from '../mail/mail.service.js';
@@ -45,7 +45,7 @@ import { StorageService } from '../storage/storage.service.js';
 type PhotoRow = typeof photos.$inferSelect;
 type CreateUploadData = Omit<CreateUploadInput, 'source' | 'kind'> & { source: 'camera' | 'library'; kind: MediaKind };
 /** What a photo's card needs besides the row: who took it and its likes, as seen by the viewer. */
-type PhotoExtras = { uploaderName: string; uploaderRole: EventRole; likeCount: number; likedByMe: boolean };
+type PhotoExtras = { uploaderName: string; uploaderRole: EventRole; likeCount: number; likedByMe: boolean; reportReasons: ReportReason[] };
 
 function forbidden(code: ApiError['code'], message: string) {
   const body: ApiError = { statusCode: 403, code, message };
@@ -414,6 +414,10 @@ export class PhotosService implements OnModuleInit {
         uploaderRole: sql<EventRole>`coalesce(${eventMembers.role}, 'member')`,
         likeCount: sql<number>`(SELECT count(*)::int FROM ${photoLikes} WHERE ${photoLikes.photoId} = ${photos.id})`,
         likedByMe: sql<boolean>`EXISTS (SELECT 1 FROM ${photoLikes} WHERE ${photoLikes.photoId} = ${photos.id} AND ${photoLikes.userId} = ${viewerId})`,
+        // Why it was reported, for the event's host only (empty for everyone else).
+        reportReasons: sql<ReportReason[]>`coalesce((SELECT json_agg(DISTINCT ${photoReports.reason}) FROM ${photoReports}
+          WHERE ${photoReports.photoId} = ${photos.id} AND ${photos.pendingReview}
+          AND EXISTS (SELECT 1 FROM ${events} WHERE ${events.id} = ${photos.eventId} AND ${events.ownerId} = ${viewerId})), '[]'::json)`,
       })
       .from(photos)
       .innerJoin(users, eq(users.id, photos.uploaderId))
@@ -553,6 +557,7 @@ export class PhotosService implements OnModuleInit {
       status: row.status,
       visibility: row.visibility,
       pendingReview: row.pendingReview,
+      ...(extras.reportReasons.length > 0 && { reportReasons: extras.reportReasons }),
       prompt: row.prompt,
       likeCount: Number(extras.likeCount),
       likedByMe: Boolean(extras.likedByMe),

@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
@@ -41,8 +42,10 @@ import {
   type InvitePhotographerResult,
   type Member,
   type PhotographerInvite,
+  eventDayOver,
   shootingPhase,
   type EventIdentity,
+  type EventPlace,
   type EventRules,
   type UpdateEventData,
   REMOVAL_REASON_LABEL,
@@ -53,7 +56,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL
 import sharp from 'sharp';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photographerInvites, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
+import { eventArchives, eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photoFaces, photographerInvites, photoLikes, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
 import { MailService } from '../mail/mail.service.js';
 import { RevenueCatService } from '../purchases/revenuecat.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
@@ -118,6 +121,11 @@ export function albumOpen(event: Pick<EventRow, 'albumOpensAt'>, role: EventRole
  * everyone else's approved ones once the album is open, except photos they reported and anything
  * from people they blocked.
  */
+/** The venue's map point as stored on the event (all null when the venue was only typed). */
+function placeColumns(place: EventPlace | null) {
+  return { locationAddress: place?.address || null, locationLat: place?.latitude ?? null, locationLng: place?.longitude ?? null };
+}
+
 export function visibleTo(event: Pick<EventRow, 'id' | 'albumOpensAt'>, role: EventRole, userId: string): SQL {
   const base = and(eq(photos.eventId, event.id), eq(photos.status, 'ready'), isNull(photos.deletedAt))!;
   if (role === 'host') return base;
@@ -139,6 +147,8 @@ export function generateJoinCode(): string {
 
 @Injectable()
 export class EventsService {
+  private readonly log = new Logger(EventsService.name);
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly storage: StorageService,
@@ -176,6 +186,7 @@ export class EventsService {
   }
 
   async create(userId: string, input: CreateEventData): Promise<EventDetail> {
+    if (input.startsAt && eventDayOver(input.startsAt)) throw new BadRequestException('That day has passed. Pick today or a later date.');
     const event = await this.db.transaction(async (tx) => {
       const fields = {
         type: input.type,
@@ -193,6 +204,7 @@ export class EventsService {
           organizer: input.organizer ?? null,
           tagline: input.tagline ?? null,
           location: input.location || null,
+          ...placeColumns(input.location ? (input.place ?? null) : null),
           startsAt: input.startsAt ? new Date(input.startsAt) : null,
           joinCode: await this.freshJoinCode(tx),
           // New events start on Free; the host picks more shots after upgrading.
@@ -238,8 +250,11 @@ export class EventsService {
     return event;
   }
 
-  async preview(code: string): Promise<EventPreview> {
+  async preview(code: string, userId: string): Promise<EventPreview> {
     const event = await this.findByCode(code);
+    const mine = await this.db.query.eventMembers.findFirst({
+      where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active')),
+    });
     const host = await this.db.query.users.findFirst({ where: eq(users.id, event.ownerId) });
     const shooters = await this.db
       .select({ name: users.name })
@@ -255,6 +270,7 @@ export class EventsService {
       revealMode: event.revealMode,
       albumOpensAt: event.albumOpensAt?.toISOString() ?? null,
       requireReview: event.requireReview,
+      membership: mine ? { eventId: event.id, role: mine.role } : null,
     };
   }
 
@@ -332,10 +348,11 @@ export class EventsService {
   async update(eventId: string, hostId: string, input: UpdateEventData): Promise<EventDetail> {
     const { event } = await this.requireHost(eventId, hostId);
     this.checkPlan(event, input);
+    await this.checkDate(event, input);
     if (input.logoKey) await this.checkImage(eventId, 'logo', input.logoKey);
     if (input.posterKey) await this.checkImage(eventId, 'poster', input.posterKey);
     if (input.frameKey) await this.checkImage(eventId, 'frame', input.frameKey);
-    const { startsAt, albumOpensAt, ...rest } = input;
+    const { startsAt, albumOpensAt, place, ...rest } = input;
     // One frame at a time: picking a ready-made frame drops the uploaded one, and the other way round.
     if (input.frameTemplate) rest.frameKey = null;
     if (input.frameKey) rest.frameTemplate = null;
@@ -347,6 +364,8 @@ export class EventsService {
         ...rest,
         ...(startsAt !== undefined && { startsAt: startsAt ? new Date(startsAt) : null }),
         ...(albumOpensAt !== undefined && { albumOpensAt: albumOpensAt ? new Date(albumOpensAt) : null }),
+        // A picked place goes with its name; a newly typed name (or none) drops the old place.
+        ...(place !== undefined ? placeColumns(next.location ? place : null) : rest.location !== undefined && placeColumns(null)),
         // Going back to live opens the album now.
         ...(input.revealMode === 'live' && { albumOpensAt: null }),
         name: displayName(next),
@@ -364,6 +383,70 @@ export class EventsService {
       if (now !== undefined && old && old !== now) void this.storage.delete(old).catch(() => undefined);
     }
     return this.detail(eventId, hostId);
+  }
+
+  /**
+   * A host can move the event to today or later. Once the camera has closed on an event that has
+   * photos, its date stays: moving it would reopen a finished event (and its gallery's time).
+   */
+  private async checkDate(event: EventRow, input: UpdateEventData) {
+    if (!input.startsAt || new Date(input.startsAt).getTime() === event.startsAt?.getTime()) return;
+    if (eventDayOver(input.startsAt)) throw new BadRequestException('That day has passed. Pick today or a later date.');
+    if (shootingPhase('host', event.startsAt) !== 'closed') return;
+    const [taken] = await this.db
+      .select({ id: photos.id })
+      .from(photos)
+      .where(and(eq(photos.eventId, event.id), isNull(photos.deletedAt)))
+      .limit(1);
+    if (taken) throw new BadRequestException('This event has finished, so its date can’t be changed. Create a new event instead.');
+  }
+
+  /**
+   * Host deletes the event for everyone: its photos, faceprints and ZIPs go, and the code stops
+   * working. Payments stay on record. Files are removed from storage after the rows.
+   */
+  async remove(eventId: string, hostId: string) {
+    const { event } = await this.requireHost(eventId, hostId);
+    const now = new Date();
+    const keys = await this.db.transaction(async (tx) => {
+      const gone = await tx
+        .update(photos)
+        .set({ deletedAt: now })
+        .where(and(eq(photos.eventId, eventId), isNull(photos.deletedAt)))
+        .returning({ id: photos.id, storageKey: photos.storageKey, thumbKey: photos.thumbKey, previewKey: photos.previewKey });
+      await tx.delete(photoFaces).where(eq(photoFaces.eventId, eventId));
+      if (gone.length) await tx.delete(photoLikes).where(inArray(photoLikes.photoId, gone.map((p) => p.id)));
+      await tx.delete(faceProfiles).where(eq(faceProfiles.eventId, eventId));
+      await tx.delete(eventTurnedAway).where(eq(eventTurnedAway.eventId, eventId));
+      const archives = await tx.delete(eventArchives).where(eq(eventArchives.eventId, eventId)).returning({ key: eventArchives.key });
+      await tx.update(photographerInvites).set({ cancelledAt: now }).where(this.openInvites(eventId));
+      await tx.update(events).set({ deletedAt: now }).where(eq(events.id, eventId));
+      return [...gone.flatMap((p) => [p.storageKey, p.thumbKey, p.previewKey]), event.logoKey, event.posterKey, event.frameKey, ...archives.map((a) => a.key)].filter(
+        (k): k is string => Boolean(k),
+      );
+    });
+    // Everyone who has it open hears about it, asks again, and is told it's gone.
+    await this.realtime.touch(eventId, 'rev');
+    void this.storage.deleteMany(keys).then((failed) => {
+      if (failed) this.log.warn(`Event deletion: ${failed} of ${keys.length} files could not be removed`);
+    });
+  }
+
+  /**
+   * A guest or photographer leaves. Their photos stay in the album, their selfie's faceprint goes,
+   * and they can come back with the code (as a guest, with the shots they had left).
+   */
+  async leave(eventId: string, userId: string) {
+    const { role } = await this.requireMember(eventId, userId);
+    if (role === 'host') throw new BadRequestException('You’re hosting this event. You can delete it instead.');
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(eventMembers)
+        .set({ status: 'removed', removedAt: new Date(), banned: false, removedReason: null, removedNote: null })
+        .where(and(eq(eventMembers.eventId, eventId), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active')));
+      await tx.delete(faceProfiles).where(and(eq(faceProfiles.eventId, eventId), eq(faceProfiles.userId, userId)));
+    });
+    await this.realtime.touch(eventId, 'rev');
   }
 
   /**
@@ -894,6 +977,10 @@ export class EventsService {
       organizer: event.organizer,
       tagline: event.tagline,
       location: event.location,
+      place:
+        event.location && event.locationLat !== null && event.locationLng !== null
+          ? { address: event.locationAddress ?? '', latitude: event.locationLat, longitude: event.locationLng }
+          : null,
       startsAt: event.startsAt?.toISOString() ?? null,
       theme: event.theme,
       frameTemplate: event.frameTemplate,

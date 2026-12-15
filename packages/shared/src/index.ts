@@ -353,6 +353,11 @@ export function shootingWindow(startsAt: string | Date | null): { opensAt: numbe
   return { opensAt: midday - 12 * HOUR_MS, closesAt: midday + (12 + SHOOTING_HOURS_AFTER_EVENT_DAY) * HOUR_MS };
 }
 
+/** The event's day is over where the host is. Events are made for, and moved to, today or later. */
+export function eventDayOver(startsAt: string | Date, now = Date.now()): boolean {
+  return now >= new Date(startsAt).getTime() + 12 * HOUR_MS;
+}
+
 export type ShootingPhase = 'early' | 'open' | 'closed';
 
 /** Guests wait for the event day; hosts and photographers can shoot before it. Nobody can after. */
@@ -460,6 +465,17 @@ export type EventImageUpload = { key: string; upload: UploadTarget };
 const imageKey = z.string().max(200).nullable();
 
 const text = (max: number) => z.string().trim().max(max);
+
+/**
+ * A venue picked from a map search: what any map provider (Apple Maps, Google Places) can give.
+ * The venue's name is the event's `location`; this adds where exactly it is.
+ */
+export const eventPlaceSchema = z.object({
+  address: z.string().trim().max(300),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+export type EventPlace = z.infer<typeof eventPlaceSchema>;
 /** Blank means not set. */
 const optionalText = (max: number) =>
   text(max)
@@ -478,6 +494,8 @@ export const createEventSchema = z
     organizer: optionalText(80).optional(),
     tagline: optionalText(200).optional(),
     location: text(120).optional(),
+    /** The venue's map point, when it was picked from a map search. */
+    place: eventPlaceSchema.nullable().optional(),
     startsAt: z.iso.datetime().optional(),
     guestPhotoLimit: guestPhotoLimit.optional(),
     revealMode: z.enum(REVEAL_MODES).optional(),
@@ -509,6 +527,11 @@ export const updateEventSchema = z
     organizer: optionalText(80),
     tagline: optionalText(200),
     location: optionalText(120),
+    /**
+     * The venue's map point. Changing `location` without sending `place` clears it: the typed name
+     * no longer matches the picked place.
+     */
+    place: eventPlaceSchema.nullable(),
     startsAt: z.iso.datetime().nullable(),
     guestPhotoLimit,
     revealMode: z.enum(REVEAL_MODES),
@@ -618,6 +641,8 @@ export type EventIdentity = {
   organizer: string | null;
   tagline: string | null;
   location: string | null;
+  /** Where the venue is exactly, when the host picked it from a map search. */
+  place: EventPlace | null;
   startsAt: string | null;
   theme: EventTheme | null;
   posterUrl: string | null;
@@ -736,6 +761,11 @@ export type EventPreview = EventIdentity & {
   revealMode: RevealMode;
   albumOpensAt: string | null;
   requireReview: boolean;
+  /**
+   * The person asking is already in this event: open it instead of joining again (their photos and
+   * shots are kept either way). Null when they aren't; missing from servers older than this field.
+   */
+  membership?: { eventId: string; role: EventRole } | null;
 };
 
 export type Member = {
@@ -872,6 +902,11 @@ export type Photo = {
   visibility: PhotoVisibility;
   /** A guest photo the host hasn't approved yet: only the host and its uploader see it. */
   pendingReview: boolean;
+  /**
+   * Why guests reported it, while it waits for the host's review. Only the host gets this, and never
+   * who reported it. Missing from servers older than this field.
+   */
+  reportReasons?: ReportReason[];
   prompt: string | null;
   likeCount: number;
   likedByMe: boolean;
@@ -944,5 +979,5 @@ export const faceProfileSchema = z.object({
 });
 export type FaceProfileInput = z.infer<typeof faceProfileSchema>;
 
-/** A photo still waiting for its faces to be looked for (the host's phone does older ones). */
+/** A photo still waiting for its faces to be looked for (the host's or an opted-in guest's phone does older ones). */
 export type PendingFaceScan = { id: string; url: string };

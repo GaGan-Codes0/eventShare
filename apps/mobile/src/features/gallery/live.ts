@@ -2,7 +2,7 @@ import type { EventDetail, EventLive, Page, Photo, PhotoListFilter } from '@even
 import { useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
-import { api, API_URL } from '@/services/api/client';
+import { api, API_URL, ApiRequestError } from '@/services/api/client';
 import { keys } from '@/services/api/hooks';
 import { getAuthHeaders } from '@/services/api/session';
 
@@ -113,6 +113,8 @@ export function useLiveEvent(eventId: string | null, memberCount: number) {
       }
     };
 
+    const gone = () => void qc.invalidateQueries({ queryKey: keys.event(eventId), exact: true });
+
     const connect = async () => {
       const header = (await getAuthHeaders()).Authorization;
       if (stopped || !header) return;
@@ -129,6 +131,8 @@ export function useLiveEvent(eventId: string | null, memberCount: number) {
       };
       ws.onclose = (e) => {
         socket = null;
+        // Removed from the event, or it was deleted: ask for it, and the answer closes it here.
+        if (!stopped && e.code === 4403) gone();
         // Signed out or no longer in this event: trying again won't help.
         if (stopped || e.code === 4401 || e.code === 4403) return;
         attempts += 1;
@@ -140,7 +144,9 @@ export function useLiveEvent(eventId: string | null, memberCount: number) {
 
     const poll = setInterval(() => {
       if (socket?.readyState === WebSocket.OPEN) return;
-      api<EventLive>(`/events/${eventId}/live`).then(onLive, () => undefined);
+      api<EventLive>(`/events/${eventId}/live`).then(onLive, (err: unknown) => {
+        if (err instanceof ApiRequestError && err.status === 404) gone();
+      });
     }, FALLBACK_POLL_MS);
 
     return () => {

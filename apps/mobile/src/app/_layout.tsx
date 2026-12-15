@@ -22,7 +22,9 @@ import { Toaster } from '@/components/toast';
 import { radius } from '@/constants/theme';
 import { refreshNewest } from '@/features/gallery/live';
 import { initUploadQueue, onPhotoUploaded, onSlotReserved, setAfterUpload } from '@/features/uploads/queue';
+import { isRetryable } from '@/services/api/client';
 import { keys } from '@/services/api/hooks';
+import { restoreOffline } from '@/services/api/offline';
 import { getSessionUser, loadSession, subscribeSession } from '@/services/api/session';
 import { loadCurrentEvent } from '@/store/current-event';
 import { loadPreferences } from '@/store/preferences';
@@ -31,7 +33,7 @@ import { defaultTheme, ThemeProvider, useTheme } from '@/theme';
 void SplashScreen.preventAutoHideAsync();
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, retry: 2 } },
+  defaultOptions: { queries: { staleTime: 30_000, retry: (failures, err) => failures < 2 && isRetryable(err) } },
 });
 
 
@@ -97,7 +99,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     // allSettled: one store that can't be read must never keep the app on its splash screen.
-    void Promise.allSettled([loadSession(), loadCurrentEvent(), loadPreferences()]).then(() => {
+    void Promise.allSettled([loadSession().then(() => restoreOffline(queryClient)), loadCurrentEvent(), loadPreferences()]).then(() => {
       setStateLoaded(true);
       void initUploadQueue();
     });
@@ -160,8 +162,10 @@ function AppStack() {
         {/* As tall as its contents, like the prototype's profile sheet. */}
         <Stack.Screen name="profile" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="edit-profile" options={{ animation: 'fade' }} />
-        <Stack.Screen name="download" options={sheet} />
+        <Stack.Screen name="download" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="plans" options={sheet} />
+        {/* A locked control's tap: which package has it, and Upgrade right there. */}
+        <Stack.Screen name="unlock" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="find-me" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen
           name="photo/[id]"

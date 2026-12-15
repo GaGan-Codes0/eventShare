@@ -3,10 +3,9 @@ import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
-  useAudioRecorderState,
 } from 'expo-audio';
 import { Mic } from 'lucide-react-native';
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui';
@@ -16,37 +15,95 @@ import { clock } from '@/utils/format';
 
 export type VoiceNote = { uri: string; durationMs: number };
 
+const MIC_STUCK = 'The microphone didn’t start. Check that this device has one and that no other app is using it, then try again.';
+/** A microphone that hasn't come up by now (busy in a call, or blocked) won't: say so. */
+const START_TIMEOUT_MS = 6000;
+const STOP_TIMEOUT_MS = 5000;
+
+const playbackMode = () => setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+
+function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new Error(message)), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Records a voice note (AAC in an .m4a file, the phones' own high-quality preset), stopping by
  * itself when the person's remaining voice time runs out.
+ *
+ * The time shown comes from the app's own clock. Asking the recorder for it (useAudioRecorderState)
+ * is a call that waits for the microphone, so a microphone stuck starting froze the whole app.
  */
 export function useVoiceNote() {
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const state = useAudioRecorderState(recorder, 200);
-  const startedAt = useRef(0);
+  const [recording, setRecording] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  /** The note under way: when it started, how long it may run, and when it ended. */
+  const note = useRef({ startedAt: 0, limitMs: 0, endedAt: 0 });
+  const attempt = useRef(0);
+
+  function ended() {
+    note.current.endedAt ||= Date.now();
+    setRecording(false);
+  }
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY, (status) => {
+    if (status.isFinished && note.current.startedAt) ended();
+  });
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = setInterval(() => {
+      const ms = Date.now() - note.current.startedAt;
+      setElapsedMs(Math.min(ms, note.current.limitMs));
+      // The recorder stops by itself at the limit and says so; this is for when it doesn't say.
+      if (ms > note.current.limitMs + 1000) {
+        note.current.endedAt ||= Date.now();
+        setRecording(false);
+      }
+    }, 200);
+    return () => clearInterval(timer);
+  }, [recording]);
 
   async function start(leftMs: number) {
     const perm = await requestRecordingPermissionsAsync();
     if (!perm.granted) throw new Error('Allow Klickers to use the microphone in Settings to record voice notes.');
-    await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-    // If the microphone never comes up (busy in a call, or blocked), say so rather than wait forever.
-    await Promise.race([
-      recorder.prepareToRecordAsync(),
-      new Promise((_, fail) => setTimeout(() => fail(new Error('The microphone didn’t start. Close other apps using it and try again.')), 6000)),
-    ]);
-    startedAt.current = Date.now();
-    recorder.record({ forDuration: Math.max(1, Math.floor(leftMs / 1000)) });
+    const mine = ++attempt.current;
+    note.current = { startedAt: 0, limitMs: 0, endedAt: 0 };
+    const ready = setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true }).then(() => recorder.prepareToRecordAsync());
+    try {
+      await within(ready, START_TIMEOUT_MS, MIC_STUCK);
+    } catch {
+      // Should it come up after all, playback gets its sound back (unless another try is under way).
+      const undo = () => {
+        if (attempt.current === mine) void playbackMode().catch(() => undefined);
+      };
+      ready.then(undo, undo);
+      // The system's own wording ("Failed to prepare recorder") means nothing to a guest.
+      throw new Error(MIC_STUCK);
+    }
+    const seconds = Math.max(1, Math.floor(leftMs / 1000));
+    recorder.record({ forDuration: seconds });
+    note.current = { startedAt: Date.now(), limitMs: seconds * 1000, endedAt: 0 };
+    setElapsedMs(0);
+    setRecording(true);
   }
 
   async function stop(): Promise<VoiceNote | null> {
-    const measured = state.durationMillis || Date.now() - startedAt.current;
-    await recorder.stop();
-    // Back to playback, so videos and voice notes play out loud again.
-    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    const { startedAt, limitMs } = note.current;
+    const measured = Math.min(limitMs, (note.current.endedAt || Date.now()) - startedAt);
+    ended();
+    try {
+      await within(recorder.stop(), STOP_TIMEOUT_MS, 'The recording didn’t finish saving. Please try again.');
+    } finally {
+      // Back to playback, so videos and voice notes play out loud again.
+      await within(playbackMode(), STOP_TIMEOUT_MS, MIC_STUCK).catch(() => undefined);
+    }
     return recorder.uri ? { uri: recorder.uri, durationMs: Math.max(1, Math.round(measured)) } : null;
   }
 
-  return { start, stop, recording: state.isRecording, elapsedMs: state.durationMillis };
+  return { start, stop, recording, elapsedMs };
 }
 
 /** Where the viewfinder is, in Voice mode: a microphone, the time running and the time left. */

@@ -15,20 +15,22 @@ import {
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Camera, Check, Images, Upload } from 'lucide-react-native';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import { toast } from '@/components/toast';
 import { LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
+import { DateField, middayOf } from '@/features/events/date-field';
 import { EventBadge } from '@/features/events/event-card';
 import { frameInk, TemplateFrame } from '@/features/events/frame-templates';
 import { HostHeader } from '@/features/events/event-header';
-import { AccentPicker, FontGrid, FramePicker, LookPicker, ThemeGrid } from '@/features/events/look-pickers';
-import { openPlans, PlanLock, planOf } from '@/features/events/plan';
+import { AccentPicker, FontGrid, FramePicker, LookPicker, opensAt, ThemeGrid } from '@/features/events/look-pickers';
+import { PlanLock, planOf, unlock } from '@/features/events/plan';
 import { pickEventImage } from '@/features/events/event-images';
 import { longDate, stampText } from '@/features/events/identity';
+import { VenueField, type Venue } from '@/features/events/venue-field';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { FilteredImage } from '@/features/gallery/photo-filters';
 import { usePhotos, useUpdateEvent } from '@/services/api/hooks';
@@ -57,6 +59,15 @@ function Studio({ event }: { event: EventDetail }) {
     organizer: event.organizer ?? '',
     tagline: event.tagline ?? '',
   });
+  /** Height of the venue suggestions, so the page scrolls them clear of the keyboard. */
+  const [venueList, setVenueList] = useState(0);
+  /** The pinned preview steps aside for the suggestions: with the keyboard up there's no room for both. */
+  const [previewAway, setPreviewAway] = useState(false);
+  const showVenueList = useCallback((height: number) => {
+    setVenueList(height);
+    if (height > 0) setPreviewAway(true);
+  }, []);
+  const [venue, setVenue] = useState<Venue>({ text: event.location ?? '', place: event.place });
   const wedding = event.type === 'wedding';
   const sample = photos.data?.pages[0]?.items[0]?.thumbUrl ?? event.coverUrl;
   // The preview follows the name fields as they're typed, before they're saved.
@@ -84,6 +95,23 @@ function Studio({ event }: { event: EventDetail }) {
     }
     if (names.tagline.trim() !== (event.tagline ?? '')) change.tagline = names.tagline;
     if (Object.keys(change).length) save(change);
+  }
+
+  /** The camera and the album's opening follow the event's day. */
+  function saveDate(day: Date) {
+    const startsAt = middayOf(day);
+    if (startsAt === event.startsAt) return;
+    update.mutate(
+      { startsAt, ...(event.revealMode !== 'live' && { albumOpensAt: opensAt(event.revealMode, startsAt) }) },
+      { onSuccess: () => toast(`Moved to ${longDate(startsAt)}`), onError: (e) => Alert.alert("Couldn't change the date", e.message) },
+    );
+  }
+
+  function saveVenue(next: Venue) {
+    const text = next.text.trim();
+    const samePlace = JSON.stringify(next.place) === JSON.stringify(event.place);
+    if (text === (event.location ?? '') && samePlace) return;
+    save({ location: text || null, place: text ? next.place : null });
   }
 
   async function chooseImage(kind: EventImageKind) {
@@ -116,7 +144,7 @@ function Studio({ event }: { event: EventDetail }) {
       <HostHeader event={event} title="Design studio" />
       {/* What a guest sees, in the event's look as it is right now. Pinned above the options, so
           every change can be seen as it's made. */}
-      <View style={styles.pinned}>
+      <View style={[styles.pinned, previewAway && styles.away]}>
         <View style={styles.preview}>
           <View style={styles.previewHead}>
             <Text variant="eyebrow">Guest preview</Text>
@@ -132,7 +160,7 @@ function Studio({ event }: { event: EventDetail }) {
           </ThemeProvider>
         </View>
       </View>
-      <KeyboardAwareScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={24}>
+      <KeyboardAwareScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={24 + venueList}>
         <Section
           title="Logo"
           caption="On the join screen, app header and table card. Without one we use your monogram."
@@ -181,7 +209,7 @@ function Studio({ event }: { event: EventDetail }) {
           locked={!plan.branding && !event.frameTemplate && !event.frameUrl ? planWith('branding') : undefined}
         />
 
-        <Section title="Names">
+        <Section title="Event details">
           {wedding ? (
             <>
               <View style={styles.row}>
@@ -221,6 +249,19 @@ function Studio({ event }: { event: EventDetail }) {
             Welcome note
           </Text>
           <Field value={names.tagline} placeholder="A line for your guests" onChange={(tagline) => setNames((n) => ({ ...n, tagline }))} onDone={saveNames} />
+          <Text variant="label" style={{ color: colors.accent }}>
+            Date
+          </Text>
+          <DateField
+            value={event.startsAt ? new Date(event.startsAt) : new Date()}
+            placeholder={event.startsAt ? undefined : 'Add the date'}
+            onChange={saveDate}
+            inputStyle={styles.field}
+          />
+          <Text variant="label" style={{ color: colors.accent }}>
+            Venue
+          </Text>
+          <VenueField value={venue} onChange={setVenue} onDone={saveVenue} inputStyle={styles.field} onListHeight={showVenueList} onBlur={() => setPreviewAway(false)} />
         </Section>
 
         <Section title="Name font" caption="Used for names and headings across the guest app." locked={plan.customLook ? undefined : planWith('customLook')}>
@@ -233,13 +274,13 @@ function Studio({ event }: { event: EventDetail }) {
             onChange={(preset) => setTheme({ preset, accent: null })}
           />
           {plan.customLook || theme.accent ? (
-            <AccentPicker value={theme.accent} onChange={(accent) => setTheme({ accent })} />
+            <AccentPicker preset={theme.preset} value={theme.accent} onChange={(accent) => setTheme({ accent })} />
           ) : (
             <View style={styles.row}>
               <Text variant="caption" color="muted" style={styles.flexText}>
                 Your own colour
               </Text>
-              <PlanLock plan={planWith('customLook')} />
+              <PlanLock plan={planWith('customLook')} what="Your own colour" />
             </View>
           )}
         </Section>
@@ -254,13 +295,13 @@ function Studio({ event }: { event: EventDetail }) {
 
         <View style={styles.stampRow}>
           <View style={styles.flex}>
-            <Text variant="bodyStrong">Stamp every photo</Text>
+            <Text variant="bodyStrong">Date stamp on photos</Text>
             <Text variant="caption" color="muted">
               Adds <Text style={{ fontFamily: fonts.mono, fontSize: 11.5 }}>{stampText(event, event.startsAt)}</Text> in the corner.
             </Text>
           </View>
           <Switch
-            accessibilityLabel="Stamp every photo"
+            accessibilityLabel="Date stamp on photos"
             value={event.dateStamp}
             onValueChange={(dateStamp) => save({ dateStamp })}
             trackColor={{ true: colors.primaryText, false: colors.lineStrong }}
@@ -275,7 +316,7 @@ function Studio({ event }: { event: EventDetail }) {
             onPress={() => save({ theme: null })}
             style={styles.reset}>
             <Text variant="label" style={{ color: colors.accent }}>
-              Use Klickers’s look
+              Use the Klickers look
             </Text>
           </Pressable>
         )}
@@ -322,16 +363,16 @@ function GuestPreview({ event, name }: { event: EventDetail; name: string }) {
   );
 }
 
-/** `locked`: the package doesn't include it. Shown faded, and a tap anywhere opens the packages. */
+/** `locked`: the package doesn't include it. Shown faded, and a tap anywhere offers the upgrade. */
 function Section({ title, caption, children, locked }: { title: string; caption?: string; children: React.ReactNode; locked?: Plan }) {
   const styles = useStyles();
   if (locked) {
     return (
-      <Pressable accessibilityRole="button" accessibilityLabel={`${title}: comes with ${locked.name}`} onPress={openPlans} style={styles.section}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${title}: comes with ${locked.name}`} onPress={() => unlock(title, locked)} style={styles.section}>
         <View style={styles.sectionHead}>
           <View style={styles.row}>
             <Text variant="bodyStrong">{title}</Text>
-            <PlanLock plan={locked} />
+            <PlanLock plan={locked} what={title} />
           </View>
           {caption && (
             <Text variant="caption" color="muted">
@@ -394,6 +435,7 @@ const useStyles = makeStyles(({ colors }) => ({
   flex: { flex: 1, gap: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   white: { color: '#FFFFFF' },
+  away: { display: 'none' },
   pinned: { paddingHorizontal: screenPadding, paddingTop: space.sm, paddingBottom: space.md, backgroundColor: colors.paper, borderBottomWidth: 0.5, borderBottomColor: colors.line },
   preview: { borderRadius: 20, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.line, padding: space.sm + 2, gap: space.sm },
   previewHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.xs },

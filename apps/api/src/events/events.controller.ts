@@ -93,6 +93,20 @@ export class EventsController {
     return this.events.update(id, user.id, body);
   }
 
+  /** Host: delete the event for everyone. */
+  @Delete('events/:id')
+  @HttpCode(204)
+  remove(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.events.remove(id, user.id);
+  }
+
+  /** Guest or photographer: leave the event. */
+  @Post('events/:id/leave')
+  @HttpCode(204)
+  leave(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.events.leave(id, user.id);
+  }
+
   @Post('events/:id/images')
   createImageUpload(
     @CurrentUser() user: AuthUser,
@@ -172,10 +186,10 @@ export class EventsController {
   @Get('join/:code')
   @UseGuards(ThrottlerGuard)
   @Throttle(JOIN_CODE_LIMIT)
-  preview(@Param('code') code: string) {
+  preview(@CurrentUser() user: AuthUser, @Param('code') code: string) {
     const parsed = joinEventSchema.safeParse({ code });
     if (!parsed.success) throw new BadRequestException('Codes are 6 digits');
-    return this.events.preview(parsed.data.code);
+    return this.events.preview(parsed.data.code, user.id);
   }
 
   @Post('join')

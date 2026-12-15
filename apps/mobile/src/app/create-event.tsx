@@ -3,40 +3,47 @@ import {
   PLANS,
   planWith,
   upgradesFrom,
+  CUSTOM_GUEST_PHOTO_LIMITS,
   type CreateEventInput,
+  type EventPlace,
   type EventTheme,
   type EventType,
   type FontPairing,
   type GuestPhotoLimit,
+  type Plan,
+  type PlanId,
   type PhotoFilter,
   type PosterFrame,
   type RevealMode,
   type ThemePreset,
   type UpdateEventInput,
 } from '@eventshare/shared';
-import DateTimePicker from '@react-native-community/datetimepicker';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { Aperture, ArrowRight, Briefcase, Cake, Camera, ChevronLeft, Heart, ImagePlus, Lock, Sparkle, type LucideIcon } from 'lucide-react-native';
-import { useRef, useState } from 'react';
-import { Alert, Modal, Platform, Pressable, Switch, TextInput, View } from 'react-native';
+import { ArrowRight, Briefcase, Cake, Camera, ChevronLeft, Heart, ImagePlus, Lock, Sparkle, type LucideIcon } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Pressable, Switch, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { toast } from '@/components/toast';
-import { Button, Text } from '@/components/ui';
+import { Text } from '@/components/ui';
 import { FocusStatusBar } from '@/components/focus-status-bar';
 import { radius, screenPadding, space } from '@/constants/theme';
+import { DateField, middayOf } from '@/features/events/date-field';
 import { EventBadge } from '@/features/events/event-card';
 import { uploadEventImage } from '@/features/events/event-images';
 import { isBlocked, screenMedia } from '@/features/safety/screen';
 import { inviteLine, longDate, stampText } from '@/features/events/identity';
 import { AccentPicker, FontGrid, FramePicker, LookPicker, opensAt, RevealOptions, ThemeGrid } from '@/features/events/look-pickers';
 import { openEvent } from '@/features/events/open-event';
-import { LockedNote } from '@/features/events/plan';
+import { contactForCustomPackage, LockedNote, lockName, rupees } from '@/features/events/plan';
+import { PackageRow, PackageSheet, type PackageReason } from '@/features/purchases/package-list';
+import { storePrices } from '@/features/purchases/store';
+import { VenueField } from '@/features/events/venue-field';
 import { api } from '@/services/api/client';
-import { useCreateEvent } from '@/services/api/hooks';
+import { useCreateEvent, useMe } from '@/services/api/hooks';
 import { defaultTheme, makeStyles, themeFor, ThemeProvider, useTheme } from '@/theme';
 
 /** How long after a step change the footer button ignores taps: longer than a double tap. */
@@ -75,6 +82,8 @@ type Wizard = {
   organizer: string;
   date: Date;
   venue: string;
+  /** The venue's map point, when it was picked from the suggestions. */
+  place: EventPlace | null;
   tagline: string;
   theme: ThemePreset;
   accent: string | null;
@@ -85,6 +94,8 @@ type Wizard = {
   posterUri: string | null;
   dateStamp: boolean;
   shots: GuestPhotoLimit | null;
+  /** The package picked on the last step; paid for right after the event is made. */
+  plan: PlanId;
   reveal: RevealMode;
 };
 
@@ -114,6 +125,7 @@ export default function CreateEvent() {
     organizer: '',
     date: new Date(),
     venue: '',
+    place: null,
     tagline: TYPE_DEFAULTS.wedding.tagline,
     theme: 'sage',
     accent: null,
@@ -125,9 +137,22 @@ export default function CreateEvent() {
     dateStamp: true,
     // New events start on Free; more shots come with an upgrade.
     shots: PLANS.free.maxGuestShots as GuestPhotoLimit,
+    plan: 'free',
     reveal: 'live',
   });
   const set = (change: Partial<Wizard>) => setW((v) => ({ ...v, ...change }));
+  /** Height of the venue suggestions, so the form scrolls them clear of the keyboard. */
+  const [venueList, setVenueList] = useState(0);
+  const chosen = PLANS[w.plan];
+  /** The package popup, when open: where it starts, why it opened, and the shots that were tapped. */
+  const [packages, setPackages] = useState<{ initial: PlanId; reason: PackageReason | null; shots?: GuestPhotoLimit } | null>(null);
+  const me = useMe().data;
+  const [prices, setPrices] = useState<Partial<Record<PlanId, string>>>({});
+  useEffect(() => {
+    if (me) storePrices(me.id, 'free').then(setPrices, () => undefined);
+  }, [me]);
+  /** The store's price once loaded (in the person's currency), ours until then. */
+  const priceOf = (p: Plan) => prices[p.id] ?? rupees(p.priceInr);
   const wedding = w.type === 'wedding';
   const display = wedding ? `${w.partner1.trim() || 'Name'} & ${w.partner2.trim() || 'Name'}` : w.title.trim() || 'Your event';
   const theme: EventTheme = { preset: w.theme, accent: w.accent, fonts: w.font, frame: w.frame };
@@ -150,11 +175,12 @@ export default function CreateEvent() {
   function submit() {
     if (creating.current) return;
     creating.current = true;
-    const startsAt = new Date(w.date.getFullYear(), w.date.getMonth(), w.date.getDate(), 12).toISOString();
+    const startsAt = middayOf(w.date);
     const input: CreateEventInput = {
       type: w.type,
       ...(wedding ? { partner1: w.partner1.trim(), partner2: w.partner2.trim() } : { name: w.title.trim(), organizer: w.organizer.trim() || null }),
       location: w.venue.trim() || undefined,
+      place: w.venue.trim() ? w.place : null,
       startsAt,
       guestPhotoLimit: w.shots,
       revealMode: w.reveal,
@@ -168,8 +194,23 @@ export default function CreateEvent() {
         await finishLook(event.id, w);
         router.dismissAll();
         openEvent(event.id, event.role);
-        router.push('/invite');
-        toast('Your event is live. Share the code');
+        if (w.plan === 'free') {
+          router.push('/invite');
+        } else {
+          // Pay for the picked package now; the sheet goes on to the invite whether they pay or skip.
+          const shots = w.shots !== null && w.shots > PLANS.free.maxGuestShots ? w.shots : null;
+          router.push({
+            pathname: '/unlock',
+            params: {
+              from: 'create',
+              plan: w.plan,
+              what: shots ? `${shots} shots per guest` : chosen.name,
+              ...(shots ? { apply: JSON.stringify({ guestPhotoLimit: shots }) } : {}),
+            },
+          });
+        }
+        // At the top: the invite sheet's Share button is at the bottom.
+        toast('Your event is live. Share the code', 'top');
       },
       onError: (e) => {
         creating.current = false;
@@ -220,7 +261,7 @@ export default function CreateEvent() {
           </ThemeProvider>
         </View>
       )}
-      <KeyboardAwareScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={24}>
+      <KeyboardAwareScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={24 + venueList}>
         {step === 0 && (
           <>
             <Heading eyebrow="Let’s set it up" title="What are you " emphasis="celebrating?" />
@@ -281,10 +322,10 @@ export default function CreateEvent() {
               </>
             )}
             <Labeled label="Date">
-              <DateField value={w.date} onChange={(date) => set({ date })} />
+              <DateField value={w.date} onChange={(date) => set({ date })} inputStyle={styles.input} />
             </Labeled>
             <Labeled label="Venue">
-              <Input value={w.venue} onChange={(venue) => set({ venue })} placeholder="Where’s it happening?" />
+              <VenueField value={{ text: w.venue, place: w.place }} onChange={(v) => set({ venue: v.text, place: v.place })} inputStyle={styles.input} onListHeight={setVenueList} />
             </Labeled>
             <Labeled label="Welcome note">
               <Input value={w.tagline} onChange={(tagline) => set({ tagline })} placeholder="A line for your guests" capitalize="sentences" maxLength={200} />
@@ -299,7 +340,7 @@ export default function CreateEvent() {
             <ThemeGrid value={w.theme} onChange={(preset) => set({ theme: preset, accent: null })} />
             {PLANS.free.customLook ? (
               <>
-                <AccentPicker value={w.accent} onChange={(accent) => set({ accent })} />
+                <AccentPicker preset={w.theme} value={w.accent} onChange={(accent) => set({ accent })} />
                 <Text variant="bodyStrong" style={styles.mt}>
                   Name font
                 </Text>
@@ -308,10 +349,10 @@ export default function CreateEvent() {
             ) : (
               <View>
                 <Text variant="caption" color="muted">
-                  Your own colour and name font come with {planWith('customLook').name}, and your logo with {planWith('branding').name}. You can
-                  upgrade from the event’s Overview.
+                  Your own colour and name font come with {planWith('customLook').name}, and your logo with {planWith('branding').name}. Pick a
+                  package in the last step, then set them in Design.
                 </Text>
-                <LockedNote plan={planWith('customLook')} />
+                <LockedNote plan={planWith('customLook')} inert />
               </View>
             )}
             {PLANS.free.branding && (
@@ -339,13 +380,13 @@ export default function CreateEvent() {
             <LookPicker value={w.filter} sample={w.posterUri} onChange={(filter) => set({ filter })} />
             <View style={styles.logoRow}>
               <View style={styles.flex}>
-                <Text variant="bodyStrong">Stamp every photo</Text>
+                <Text variant="bodyStrong">Date stamp on photos</Text>
                 <Text variant="caption" color="muted">
                   Adds <Text style={styles.stamp}>{stampText({ ...namesOf(w), name: display }, w.date.toISOString())}</Text> in the corner. Guests can hide it.
                 </Text>
               </View>
               <Switch
-                accessibilityLabel="Stamp every photo"
+                accessibilityLabel="Date stamp on photos"
                 value={w.dateStamp}
                 onValueChange={(dateStamp) => set({ dateStamp })}
                 trackColor={{ true: defaultTheme.colors.primaryText, false: defaultTheme.colors.lineStrong }}
@@ -359,27 +400,58 @@ export default function CreateEvent() {
         {step === 3 && (
           <>
             <Heading eyebrow="Camera rules" title="Load the " emphasis="film." />
-            <Text variant="bodyStrong">Shots per guest</Text>
+            <Text variant="bodyStrong">Package</Text>
+            <ThemeProvider theme={defaultTheme}>
+              <PackageRow value={w.plan} prices={prices} onPress={() => setPackages({ initial: w.plan, reason: null })} />
+              {packages && (
+                <PackageSheet
+                  initial={packages.initial}
+                  reason={packages.reason}
+                  prices={prices}
+                  onClose={() => setPackages(null)}
+                  onPick={(plan) => {
+                    const want = packages.shots;
+                    set({ plan, shots: want && want <= PLANS[plan].maxGuestShots ? want : fitShots(w.shots, PLANS[plan]) });
+                    setPackages(null);
+                  }}
+                />
+              )}
+            </ThemeProvider>
+
+            <Text variant="bodyStrong" style={styles.mt}>
+              Shots per guest
+            </Text>
             <View style={styles.shots}>
               {GUEST_PHOTO_LIMITS.map((n) => {
                 const selected = w.shots === n;
-                if (n > PLANS.free.maxGuestShots) {
-                  // Locked on a new (free) event: says which package has it and that upgrading comes right after.
-                  const needs = upgradesFrom('free').find((p) => p.maxGuestShots >= n);
+                if (n > chosen.maxGuestShots) {
+                  // Not in the picked package: names the one that has it, and tapping switches to it.
+                  const needs = upgradesFrom(w.plan).find((p) => p.maxGuestShots >= n) ?? null;
                   return (
                     <Pressable
                       key={String(n)}
                       accessibilityRole="button"
-                      accessibilityLabel={`${n} shots: comes with ${needs?.name ?? 'a bigger package'}`}
+                      accessibilityLabel={`${n} shots: comes with ${lockName(needs)}`}
                       onPress={() =>
-                        Alert.alert(
-                          `${n} shots per guest come with ${needs?.name ?? 'a bigger package'}`,
-                          `New events start on the free package, with ${PLANS.free.maxGuestShots} shots each. Create your event, then upgrade it from Packages on its Overview and pick ${n} shots under Camera & rules.`,
-                        )
+                        needs
+                          ? setPackages({
+                              initial: needs.id,
+                              shots: n,
+                              reason: {
+                                title: `${n} shots per guest come with ${needs.name}`,
+                                body: `${chosen.name} gives each guest ${chosen.maxGuestShots}. Pick a package with ${n} or more; you pay once, right after the event is made.`,
+                              },
+                            })
+                          : contactForCustomPackage()
                       }
                       style={[styles.shot, styles.shotLocked]}>
-                      <Lock size={11} color={defaultTheme.colors.muted} />
-                      <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{n}</Text>
+                      <View style={styles.shotRow}>
+                        <Lock size={11} color={defaultTheme.colors.muted} />
+                        <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{n}</Text>
+                      </View>
+                      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
+                        {lockName(needs)}
+                      </Text>
                     </Pressable>
                   );
                 }
@@ -395,26 +467,29 @@ export default function CreateEvent() {
                   </Pressable>
                 );
               })}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${CUSTOM_GUEST_PHOTO_LIMITS[0]} or more shots: needs a custom package`}
+                onPress={() => contactForCustomPackage()}
+                style={[styles.shot, styles.shotLocked]}>
+                <View style={styles.shotRow}>
+                  <Lock size={11} color={defaultTheme.colors.muted} />
+                  <Text style={[styles.shotText, { color: defaultTheme.colors.muted }]}>{CUSTOM_GUEST_PHOTO_LIMITS[0]}+</Text>
+                </View>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={styles.shotPlan}>
+                  {lockName(null)}
+                </Text>
+              </Pressable>
             </View>
             <Text variant="caption" color="muted">
-              New events start free: {PLANS.free.maxGuestShots} shots per guest and up to {PLANS.free.maxGuests} guests. Tap a locked number to see how
-              to get more. You can upgrade as soon as the event is made.
+              {chosen.id === 'free'
+                ? `${chosen.name} gives each guest ${chosen.maxGuestShots} shots, for up to ${chosen.maxGuests} guests. Tap a locked number to see the package that has it.`
+                : `${chosen.name}: up to ${chosen.maxGuestShots} shots each for ${chosen.maxGuests} guests. You’ll pay ${priceOf(chosen)} right after the event is made; skip it and the event starts on ${PLANS.free.name}.`}
             </Text>
             <Text variant="bodyStrong" style={styles.mt}>
               When guests see the album
             </Text>
             <RevealOptions value={w.reveal} onChange={(reveal) => set({ reveal })} />
-            <View style={styles.note}>
-              <View style={styles.noteIcon}>
-                <Aperture size={19} color={defaultTheme.colors.ink} />
-              </View>
-              <View style={styles.flex}>
-                <Text variant="bodyStrong">Designated photographers</Text>
-                <Text variant="caption" color="muted">
-                  Add photographers after you create the event. Their shots skip review and go live instantly.
-                </Text>
-              </View>
-            </View>
           </>
         )}
       </KeyboardAwareScrollView>
@@ -426,7 +501,7 @@ export default function CreateEvent() {
           onPress={next}
           style={({ pressed }) => [styles.next, (pressed || create.isPending) && { opacity: 0.85 }]}>
           <Text variant="bodyStrong" style={{ color: defaultTheme.colors.onPrimary }}>
-            {create.isPending ? 'Creating…' : step === 3 ? 'Create event' : 'Continue'}
+            {create.isPending ? 'Creating…' : step === 3 ? (chosen.id === 'free' ? 'Create event' : `Create event · ${priceOf(chosen)}`) : 'Continue'}
           </Text>
           <ArrowRight size={18} color={defaultTheme.colors.onPrimary} />
         </Pressable>
@@ -562,6 +637,12 @@ function Labeled({ label, children, style }: { label: string; children: React.Re
 
 type InputProps = { value: string; onChange: (t: string) => void; placeholder?: string; capitalize?: 'words' | 'sentences'; maxLength?: number };
 
+/** The biggest roll `plan` allows that isn't more than `shots`, after switching to a smaller package. */
+function fitShots(shots: GuestPhotoLimit | null, plan: Plan): GuestPhotoLimit {
+  const allowed = GUEST_PHOTO_LIMITS.filter((n) => n <= plan.maxGuestShots);
+  return allowed.filter((n) => shots === null || n <= shots).at(-1) ?? allowed[0];
+}
+
 function Input({ value, onChange, placeholder, capitalize = 'words', maxLength = 80 }: InputProps) {
   const { colors, fonts } = useTheme();
   const styles = useStyles();
@@ -575,77 +656,6 @@ function Input({ value, onChange, placeholder, capitalize = 'words', maxLength =
       maxLength={maxLength}
       style={[styles.input, { fontFamily: fonts.sans, color: colors.ink }]}
     />
-  );
-}
-
-/**
- * The event date. Android uses the phone's own dialog (it has OK and Cancel). iOS shows the calendar
- * in a sheet with Cancel and Save, so it's clear how to finish: the compact picker had no button.
- */
-function DateField({ value, onChange }: { value: Date; onChange: (d: Date) => void }) {
-  const styles = useStyles();
-  const insets = useSafeAreaInsets();
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const show = () => {
-    setDraft(value);
-    setOpen(true);
-  };
-  const field = (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Date, ${longDate(value.toISOString())}`} onPress={show} style={[styles.input, styles.dateField]}>
-      <Text>{longDate(value.toISOString())}</Text>
-    </Pressable>
-  );
-  if (Platform.OS !== 'ios') {
-    return (
-      <>
-        {field}
-        {open && (
-          <DateTimePicker
-            value={value}
-            mode="date"
-            onValueChange={(_, d) => {
-              setOpen(false);
-              onChange(d);
-            }}
-            onDismiss={() => setOpen(false)}
-          />
-        )}
-      </>
-    );
-  }
-  return (
-    <>
-      {field}
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <View style={styles.sheetWrap}>
-          <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={() => setOpen(false)} />
-          <View style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }]}>
-            <View style={styles.grabber} />
-            <Text variant="bodyStrong">Event date</Text>
-            <DateTimePicker
-              value={draft}
-              mode="date"
-              display="inline"
-              themeVariant="light"
-              accentColor={defaultTheme.colors.primary}
-              onValueChange={(_, d) => setDraft(d)}
-            />
-            <View style={styles.sheetButtons}>
-              <Button label="Cancel" variant="secondary" onPress={() => setOpen(false)} style={styles.flex1} />
-              <Button
-                label="Save date"
-                onPress={() => {
-                  onChange(draft);
-                  setOpen(false);
-                }}
-                style={styles.flex1}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </>
   );
 }
 
@@ -705,24 +715,17 @@ const useStyles = makeStyles(() => {
       backgroundColor: colors.surface,
       fontSize: 15,
     },
-    dateField: { justifyContent: 'center' },
-    sheetWrap: { flex: 1 },
-    backdrop: { flex: 1, backgroundColor: colors.overlay },
-    sheet: { backgroundColor: colors.paper, borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingHorizontal: space.xl, paddingTop: space.sm + 2, gap: space.sm },
-    grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: colors.lineStrong, marginBottom: space.xs },
-    sheetButtons: { flexDirection: 'row', gap: space.sm + 2 },
-    flex1: { flex: 1 },
     logoRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderRadius: radius.lg + 2, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
     logoIcon: { width: 40, height: 40, borderRadius: radius.md, backgroundColor: colors.sage, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     logoImg: { width: '76%', height: '76%' },
     small: { height: 36, paddingHorizontal: space.md, borderRadius: 10, backgroundColor: colors.field, borderWidth: 1, borderColor: colors.lineStrong, justifyContent: 'center' },
     shots: { flexDirection: 'row', gap: 6 },
-    shotLocked: { flexDirection: 'row', gap: 3, opacity: 0.6, borderStyle: 'dashed' },
-    shot: { flex: 1, height: 46, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+    shotLocked: { opacity: 0.7, borderStyle: 'dashed' },
+    shotRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+    shotPlan: { fontSize: 10, color: colors.muted, paddingHorizontal: 2 },
+    shot: { flex: 1, height: 52, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
     shotOn: { backgroundColor: colors.primary, borderColor: colors.primary },
     shotText: { fontFamily: defaultTheme.fonts.mono, fontSize: 16, color: colors.ink },
-    note: { flexDirection: 'row', gap: space.md, padding: 14, borderRadius: radius.lg + 2, backgroundColor: colors.warm },
-    noteIcon: { width: 38, height: 38, borderRadius: radius.md, backgroundColor: colors.warmDeep, alignItems: 'center', justifyContent: 'center' },
     foot: { paddingHorizontal: screenPadding, paddingTop: space.md, borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.paper },
     next: { height: 50, borderRadius: 14, backgroundColor: colors.primary, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm },
   };

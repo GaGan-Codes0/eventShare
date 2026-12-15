@@ -3,18 +3,21 @@ import { router } from 'expo-router';
 import { Aperture, Camera, ChevronRight, Lock, MapPin, Mic, Video } from 'lucide-react-native';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
-import { Text } from '@/components/ui';
+import { LoadingState, Text } from '@/components/ui';
 import { radius, screenPadding, space } from '@/constants/theme';
 import { GuestHeader } from '@/features/events/event-header';
 import { useShootingPhase } from '@/features/events/shooting-window';
+import { openVenue } from '@/features/events/directions';
 import { hostShort, longDate } from '@/features/events/identity';
 import { NoEventYet } from '@/features/events/no-event';
 import { RefillAction } from '@/features/events/refill-action';
 import { useCurrentEvent } from '@/features/events/use-current-event';
 import { lockText, openPhoto } from '@/features/gallery/album-view';
+import { forGuests } from '@/features/gallery/for-guests';
 import { FilteredImage } from '@/features/gallery/photo-filters';
 import { PhotoCell } from '@/features/gallery/photo-grid';
 import { useUploadQueue } from '@/features/uploads/use-upload-queue';
+import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { usePhotos } from '@/services/api/hooks';
 import { makeStyles, useTheme } from '@/theme';
 import { clock } from '@/utils/format';
@@ -27,18 +30,26 @@ export default function EventHome() {
   const photos = usePhotos(id);
   const queue = useUploadQueue(id);
   const phase = useShootingPhase(event);
+  const pull = usePullToRefresh(() => [query.refetch(), photos.refetch()]);
   if (!id) return <NoEventYet title="Home" />;
-  if (!event) return <View style={styles.screen} />;
+  if (!event) {
+    return (
+      <View style={styles.screen}>
+        <LoadingState />
+      </View>
+    );
+  }
 
   const photographer = event.role === 'photographer';
-  // The host in guest view shoots on a Host pass: no limit, no review.
+  // The host in guest view shoots on a Host pass: a bigger roll, no review.
   const host = event.role === 'host';
   const limit = event.photoLimit;
   const used = event.photosUsed + queue.unreserved;
   const left = limit === null ? null : Math.max(0, limit - used);
   const videoLeft = Math.max(0, event.videoLimitMs - event.videoMsUsed - queue.unreservedVideoMs);
   const voiceLeft = Math.max(0, event.voiceLimitMs - event.voiceMsUsed - queue.unreservedVoiceMs);
-  const strip = (photos.data?.pages[0]?.items ?? []).slice(0, 8);
+  const newest = photos.data?.pages[0]?.items ?? [];
+  const strip = (host ? forGuests(newest) : newest).slice(0, 8);
 
   return (
     <View style={styles.screen}>
@@ -46,13 +57,7 @@ export default function EventHome() {
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={
-          <RefreshControl
-            refreshing={query.isRefetching}
-            onRefresh={() => {
-              void query.refetch();
-              void photos.refetch();
-            }}
-          />
+          <RefreshControl {...pull} />
         }>
         <View style={styles.hero}>
           {/* The host's own poster is shown as designed; a photo cover gets the event's look. */}
@@ -68,19 +73,24 @@ export default function EventHome() {
               {event.name}
             </Text>
             {event.location && (
-              <View style={styles.row}>
+              <Pressable
+                accessibilityRole="link"
+                accessibilityHint="Opens the venue in Maps"
+                hitSlop={8}
+                onPress={() => openVenue(event.location!, event.place)}
+                style={styles.row}>
                 <MapPin size={13} color="#FFFFFF" />
-                <Text variant="caption" style={styles.heroVenue}>
+                <Text variant="caption" style={[styles.heroVenue, styles.venueLink]}>
                   {event.location}
                 </Text>
-              </View>
+              </Pressable>
             )}
           </View>
         </View>
 
         {event.tagline && (
           <Text color="muted" style={styles.tagline}>
-            “{event.tagline}” <Text color="muted">— {hostShort(event)}</Text>
+            “{event.tagline}”{hostShort(event) ? ` — ${hostShort(event)}` : ''}
           </Text>
         )}
 
@@ -177,7 +187,12 @@ export default function EventHome() {
             </View>
           ) : (
             <Text variant="caption" color="muted">
-              Photos everyone takes will show up here.
+              {/* "Nothing yet" only once the photos have loaded; offline they may still be on their way. */}
+              {photos.data
+                ? 'Photos everyone takes will show up here.'
+                : photos.isError
+                  ? 'Photos will show here once you’re back online.'
+                  : 'Loading photos…'}
             </Text>
           )}
         </View>
@@ -187,6 +202,7 @@ export default function EventHome() {
 }
 
 const useStyles = makeStyles(({ colors }) => ({
+  venueLink: { textDecorationLine: 'underline' },
   screen: { flex: 1, backgroundColor: colors.paper },
   body: { paddingHorizontal: screenPadding - 4, paddingTop: 6, paddingBottom: space['3xl'], gap: space.lg - 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 5 },

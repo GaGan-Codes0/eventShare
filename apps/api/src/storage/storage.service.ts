@@ -26,6 +26,9 @@ const UPLOAD_LINK_SECONDS = 60 * 60;
  * Private bucket. The app never sees credentials: it gets short-lived signed URLs to
  * upload originals directly (bytes never pass through the API) and to view them.
  */
+/** How many files are removed at once. */
+const DELETE_CONCURRENCY = 8;
+
 @Injectable()
 export class StorageService {
   private readonly s3: S3Client;
@@ -190,6 +193,16 @@ export class StorageService {
   /** Uploads a stream of unknown length in parts, so large files never sit in memory. */
   async uploadStream(key: string, body: Readable, contentType: string) {
     await new Upload({ client: this.s3, params: { Bucket: this.bucket, Key: key, Body: body, ContentType: contentType } }).done();
+  }
+
+  /** Removes many objects, a few at a time. Resolves to how many couldn't be removed. */
+  async deleteMany(keys: string[]): Promise<number> {
+    let failed = 0;
+    for (let i = 0; i < keys.length; i += DELETE_CONCURRENCY) {
+      const results = await Promise.allSettled(keys.slice(i, i + DELETE_CONCURRENCY).map((k) => this.delete(k)));
+      failed += results.filter((r) => r.status === 'rejected').length;
+    }
+    return failed;
   }
 
   /** Removes an object; already gone is fine. */
