@@ -1534,6 +1534,36 @@ describe('core flow (e2e)', () => {
     mail.mockRestore();
   });
 
+  it('sends a reset code to an Apple account\'s confirmed email, and the code sets its first password', async () => {
+    const http = () => request(app.getHttpServer());
+    const sent: { to: string; code: string; firstPassword?: boolean }[] = [];
+    const mail = vi.spyOn(app.get(MailService), 'passwordReset').mockImplementation(async (m) => {
+      sent.push(m);
+      return true;
+    });
+    const me = (await http().get('/me').set(as(`apple${run}`)).expect(200)).body;
+    const real = `apple.real.${run}@example.com`;
+    const unconfirmed = `apple.unconfirmed.${run}@example.com`;
+    // Signed in with Apple's "Hide my email", no password, and their real address confirmed in the app.
+    await app.get<Db>(DB).update(usersTable).set({ email: `${run}a@privaterelay.appleid.com`, contactEmail: real, contactEmailVerifiedAt: new Date() }).where(eq(usersTable.id, me.id));
+
+    await http().post('/auth/password/forgot').send({ email: real.toUpperCase() }).expect(204);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: real, firstPassword: true });
+    await http().post('/auth/password/reset').send({ email: real, code: sent[0]!.code, password: 'first-password-1' }).expect(200);
+    // Either address signs in with it now.
+    expect((await http().post('/auth/login').send({ email: real, password: 'first-password-1' }).expect(200)).body.user.id).toBe(me.id);
+    await http().post('/auth/login').send({ email: `${run}a@privaterelay.appleid.com`, password: 'first-password-1' }).expect(200);
+
+    // An address they never confirmed finds nothing.
+    await app.get<Db>(DB).update(usersTable).set({ contactEmail: unconfirmed, contactEmailVerifiedAt: null }).where(eq(usersTable.id, me.id));
+    await new Promise((r) => setTimeout(r, 0));
+    const before = sent.length;
+    await http().post('/auth/password/forgot').send({ email: unconfirmed }).expect(204);
+    expect(sent).toHaveLength(before);
+    mail.mockRestore();
+  });
+
   it('raises one event\'s limits with a custom package, and tells the host who was turned away', async () => {
     const http = () => request(app.getHttpServer());
     const h = `cp-host${run}`;

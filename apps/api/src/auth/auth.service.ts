@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { AppleSignInInput, AuthSession, ForgotPasswordInput, GoogleSignInInput, LoginInput, ResetPasswordInput, SignupInput } from '@eventshare/shared';
 import { hash, verify } from '@node-rs/argon2';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -59,9 +59,7 @@ export class AuthService {
   }
 
   async login(input: LoginInput): Promise<AuthSession> {
-    const user = await this.db.query.users.findFirst({
-      where: and(eq(users.email, input.email), isNull(users.deletedAt)),
-    });
+    const user = await this.accountByEmail(input.email);
     const valid = await verify(user?.passwordHash ?? (await this.dummyHash), input.password);
     if (!user?.passwordHash || !valid) throw new UnauthorizedException(BAD_LOGIN);
     return this.session(user);
@@ -160,13 +158,27 @@ export class AuthService {
   }
 
   /**
-   * Forgot password, step 1. Emails a 6-digit code to an account with a password (an Apple or
-   * Google account is told how it signs in instead). Answers the same way whether or not the
+   * The account an email belongs to: its sign-in email first, else an email they confirmed in their
+   * profile. A Sign in with Apple account that hid its email signs in as @privaterelay.appleid.com,
+   * so without the second match its owner's real address would find nothing.
+   */
+  private async accountByEmail(email: string) {
+    const live = isNull(users.deletedAt);
+    return (
+      (await this.db.query.users.findFirst({ where: and(eq(users.email, email), live) })) ??
+      (await this.db.query.users.findFirst({ where: and(eq(users.contactEmail, email), isNotNull(users.contactEmailVerifiedAt), live) }))
+    );
+  }
+
+  /**
+   * Forgot password, step 1. Emails a 6-digit code to the address typed, if it's the account's
+   * sign-in email or one it confirmed. An Apple or Google account has no password yet: the code
+   * sets one, and Apple or Google sign-in keeps working. Answers the same way whether or not the
    * email has an account, and sends at most one email a minute per account.
    */
   async requestPasswordReset(input: ForgotPasswordInput): Promise<void> {
-    const user = await this.db.query.users.findFirst({ where: and(eq(users.email, input.email), isNull(users.deletedAt)) });
-    if (!user?.email) return;
+    const user = await this.accountByEmail(input.email);
+    if (!user) return;
     const [latest] = await this.db
       .select({ createdAt: passwordResets.createdAt })
       .from(passwordResets)
@@ -174,12 +186,6 @@ export class AuthService {
       .orderBy(desc(passwordResets.createdAt))
       .limit(1);
     if (latest && Date.now() - latest.createdAt.getTime() < RESET_RESEND_MS) return;
-    if (!user.passwordHash) {
-      // Recorded too, so asking again doesn't send this email more than once a minute.
-      await this.db.insert(passwordResets).values({ userId: user.id, codeHash: '-', expiresAt: new Date(), usedAt: new Date() });
-      await this.mail.passwordReset({ to: user.email, name: user.name, code: null });
-      return;
-    }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await this.db.transaction(async (tx) => {
       // Only the newest code works.
@@ -189,7 +195,7 @@ export class AuthService {
         .where(and(eq(passwordResets.userId, user.id), isNull(passwordResets.usedAt)));
       await tx.insert(passwordResets).values({ userId: user.id, codeHash: this.resetHash(user.id, code), expiresAt: new Date(Date.now() + RESET_TTL_MS) });
     });
-    await this.mail.passwordReset({ to: user.email, name: user.name, code });
+    await this.mail.passwordReset({ to: input.email, name: user.name, code, firstPassword: !user.passwordHash });
   }
 
   /**
@@ -197,8 +203,8 @@ export class AuthService {
    * every phone that was signed in, and signs this one in.
    */
   async resetPassword(input: ResetPasswordInput): Promise<AuthSession> {
-    const user = await this.db.query.users.findFirst({ where: and(eq(users.email, input.email), isNull(users.deletedAt)) });
-    if (!user?.passwordHash) throw new BadRequestException(BAD_RESET);
+    const user = await this.accountByEmail(input.email);
+    if (!user) throw new BadRequestException(BAD_RESET);
     const [reset] = await this.db
       .select()
       .from(passwordResets)

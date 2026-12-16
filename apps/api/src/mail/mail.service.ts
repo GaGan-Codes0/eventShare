@@ -162,47 +162,29 @@ export class MailService {
   }
 
   /**
-   * Forgot password: the 6-digit code. `code` is null for an account that signs in with Apple or
-   * Google (it has no password), which is told how it signs in instead. With email off, a non-live
-   * server logs the code so the flow can be tried locally. Never throws.
+   * Forgot password: the 6-digit code. `firstPassword` for an Apple or Google account, whose code
+   * sets its first password. With email off, a non-live server logs the code so the flow can be
+   * tried locally. Never throws.
    */
-  async passwordReset(m: { to: string; name: string; code: string | null }): Promise<boolean> {
+  async passwordReset(m: { to: string; name: string; code: string; firstPassword?: boolean }): Promise<boolean> {
     if (!this.enabled) {
-      if (this.env.NODE_ENV !== 'production') {
-        this.log.warn(`Email is off. Password reset for ${m.to}: ${m.code ?? 'no password (signs in with Apple or Google)'}`);
-      }
+      if (this.env.NODE_ENV !== 'production') this.log.warn(`Email is off. Password reset for ${m.to}: ${m.code}`);
       return false;
     }
     const first = m.name.split(' ')[0] || m.name;
-    const subject = m.code ? `${m.code} is your ${APP} code` : `How you sign in to ${APP}`;
-    const lines = m.code
-      ? [
-          `Hi ${first},`,
-          ``,
-          `Your ${APP} code to set a new password is: ${m.code}`,
-          ``,
-          `It works for 15 minutes. If you didn't ask for it, ignore this email: your password stays the same.`,
-        ]
-      : [
-          `Hi ${first},`,
-          ``,
-          `Someone asked to reset the ${APP} password for this email, but this account has no password:`,
-          `it signs in with Apple or Google. Open ${APP} and tap Sign in with Apple or Sign in with Google.`,
-          ``,
-          `If you didn't ask, you can ignore this email.`,
-        ];
+    const subject = `${m.code} is your ${APP} code`;
+    const what = m.firstPassword ? 'set a password' : 'set a new password';
+    const after = m.firstPassword
+      ? `It works for 15 minutes. You can keep signing in with Apple or Google too. If you didn't ask for it, ignore this email.`
+      : `It works for 15 minutes. If you didn't ask for it, ignore this email: your password stays the same.`;
+    const lines = [`Hi ${first},`, ``, `Your ${APP} code to ${what} is: ${m.code}`, ``, after];
     const sans = "'DM Sans', -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
     const html = `<!doctype html><html><body style="margin:0;padding:28px 12px;background:#F3F2EC;font:400 15px/23px ${sans};color:#273C32">
 <div style="max-width:480px;margin:0 auto;background:#FAF9F5;border:1px solid #E3E4D8;border-radius:20px;padding:28px">
 <p style="margin:0 0 12px">Hi ${esc(first)},</p>
-${
-  m.code
-    ? `<p style="margin:0 0 16px">Your ${APP} code to set a new password:</p>
+<p style="margin:0 0 16px">Your ${APP} code to ${what}:</p>
 <div style="font:500 32px/40px 'DM Mono', Menlo, Consolas, monospace;letter-spacing:6px;text-align:center;background:#FFFEFA;border:1px solid #E3E4D8;border-radius:14px;padding:14px">${esc(m.code)}</div>
-<p style="margin:16px 0 0;color:#6E6A5C">It works for 15 minutes. If you didn't ask for it, ignore this email: your password stays the same.</p>`
-    : `<p style="margin:0">This account has no password: it signs in with Apple or Google. Open ${APP} and tap <b>Sign in with Apple</b> or <b>Sign in with Google</b>.</p>
-<p style="margin:16px 0 0;color:#6E6A5C">If you didn't ask, you can ignore this email.</p>`
-}
+<p style="margin:16px 0 0;color:#6E6A5C">${esc(after)}</p>
 </div></body></html>`;
     return this.send(m.to, subject, lines.join('\n'), html, 'password reset');
   }
