@@ -332,6 +332,37 @@ export function upgradeProductId(from: PlanId, to: PlanId): string {
   return from === 'free' ? `in.co.klyra.eventshare.${to}` : `in.co.klyra.eventshare.${from}_to_${to}`;
 }
 
+/** Which move a store product pays for (the reverse of upgradeProductId), or null for anything else. */
+export function upgradeFromProductId(productId: string): { from: PlanId; to: PlanId } | null {
+  for (const from of PLAN_IDS) for (const to of PLAN_IDS) if (from !== to && upgradeProductId(from, to) === productId) return { from, to };
+  return null;
+}
+
+/** One package upgrade you paid for, and the event it went to. */
+export type PurchaseRecord = {
+  transactionId: string;
+  from: PlanId;
+  plan: PlanId;
+  /** What the move costs in rupees at today's prices (the receipt from Apple or Google has the exact amount). */
+  priceInr: number;
+  /** Null once the event has been deleted. */
+  eventId: string | null;
+  eventName: string | null;
+  purchasedAt: string;
+  store: string;
+  /** A test payment (TestFlight or a sandbox account): nobody was charged. */
+  sandbox: boolean;
+};
+
+/** A store payment that never reached an event (app closed mid-upgrade, no signal), with the events it can still upgrade. */
+export type UnusedPurchase = Omit<PurchaseRecord, 'eventId' | 'eventName'> & { events: { id: string; name: string }[] };
+
+/** Account → Purchases. `storeChecked` is false when the payment service couldn't be reached (applied ones still show). */
+export type PurchasesOverview = { applied: PurchaseRecord[]; unused: UnusedPurchase[]; storeChecked: boolean };
+
+export const applyPurchaseSchema = z.object({ transactionId: z.string().trim().min(1).max(200), eventId: z.uuid() });
+export type ApplyPurchaseInput = z.infer<typeof applyPurchaseSchema>;
+
 /** What moving from one package to a bigger one costs, in rupees. */
 export function upgradePriceInr(from: PlanId, to: PlanId): number {
   return PLANS[to].priceInr - PLANS[from].priceInr;
@@ -685,6 +716,15 @@ export type PhotographerInvite = {
   invitedAt: string;
   /** The invite email went out ("Invite sent"); false when it couldn't (the host shares the code instead). */
   emailed: boolean;
+};
+
+/** An invite to photograph someone's event, waiting on your home screen to accept. */
+export type MyPhotographerInvite = {
+  id: string;
+  eventId: string;
+  hostName: string;
+  invitedAt: string;
+  event: EventIdentity;
 };
 
 /** What inviting did: an open invite, or (when that email is already in the event) straight to photographer. */

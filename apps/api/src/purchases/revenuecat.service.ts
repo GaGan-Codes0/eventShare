@@ -45,7 +45,7 @@ export class RevenueCatService {
     const key = this.env.REVENUECAT_SECRET_KEY;
     if (!key) throw new ServiceUnavailableException('Payments are not set up on this server yet.');
 
-    const res = await fetch(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(userId)}`, {
+    const res = await fetch(`${this.env.REVENUECAT_API_URL}/v1/subscribers/${encodeURIComponent(userId)}`, {
       headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
       signal: AbortSignal.timeout(10_000),
     }).catch((e: unknown) => {

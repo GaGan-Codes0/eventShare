@@ -9,6 +9,9 @@ import type {
   EventDetail,
   EventPreview,
   JoinRequest,
+  MyPhotographerInvite,
+  PurchasesOverview,
+  ApplyPurchaseInput,
   EventSummary,
   InvitePhotographerInput,
   InvitePhotographerResult,
@@ -45,6 +48,8 @@ export const keys = {
   photos: (id: string) => ['events', id, 'photos'] as const,
   photoList: (id: string, filter: PhotoListFilter) => ['events', id, 'photos', filter] as const,
   blocks: ['me', 'blocks'] as const,
+  myInvites: ['me', 'invites'] as const,
+  purchases: ['me', 'purchases'] as const,
 };
 
 /** No connection: what's on screen is the last we knew, and it's asked for again until it comes. */
@@ -53,6 +58,39 @@ const untilConnected = (query: Pick<Query, 'state'>) => (query.state.status === 
 
 export function useMe() {
   return useQuery({ queryKey: keys.me, queryFn: () => api<User>('/me') });
+}
+
+/** Invites to photograph other people's events, waiting on the home screen. Checked again every minute. */
+export function useMyInvites() {
+  return useQuery({ queryKey: keys.myInvites, queryFn: () => api<MyPhotographerInvite[]>('/me/invites'), refetchInterval: 60_000 });
+}
+
+export function useAnswerMyInvite() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, accept }: { id: string; accept: boolean }) =>
+      accept ? api<EventDetail>(`/me/invites/${id}/accept`, { method: 'POST' }) : api<void>(`/me/invites/${id}/decline`, { method: 'POST' }).then(() => null),
+    onSuccess: (event) => {
+      if (event) qc.setQueryData(keys.event(event.id), event);
+      return Promise.all([qc.invalidateQueries({ queryKey: keys.myInvites }), qc.invalidateQueries({ queryKey: keys.events })]);
+    },
+  });
+}
+
+/** Account → Purchases. Always asked fresh: it's where people come when something went wrong. */
+export function useMyPurchases(enabled = true) {
+  return useQuery({ queryKey: keys.purchases, queryFn: () => api<PurchasesOverview>('/me/purchases'), enabled, staleTime: 0 });
+}
+
+export function useApplyPurchase() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ApplyPurchaseInput) => api<EventDetail>('/me/purchases/apply', { body: input }),
+    onSuccess: (event) => {
+      qc.setQueryData(keys.event(event.id), event);
+      return Promise.all([qc.invalidateQueries({ queryKey: keys.purchases }), qc.invalidateQueries({ queryKey: keys.events })]);
+    },
+  });
 }
 
 /** Saves your name (and, when your sign-in email is hidden, an email to reach you at). */
@@ -278,6 +316,15 @@ export function useSetMemberRole(eventId: string) {
       void qc.invalidateQueries({ queryKey: keys.members(eventId) });
       void qc.invalidateQueries({ queryKey: keys.event(eventId) });
     },
+  });
+}
+
+/** Host: send a photographer's invite email again. */
+export function useResendInvite(eventId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (inviteId: string) => api<PhotographerInvite>(`/events/${eventId}/photographer-invites/${inviteId}/resend`, { method: 'POST' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.invites(eventId) }),
   });
 }
 

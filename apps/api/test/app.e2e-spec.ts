@@ -563,6 +563,86 @@ describe('core flow (e2e)', () => {
     expect(forMeera.body.every((m: { email?: string }) => m.email === undefined)).toBe(true);
   });
 
+  it('shows photographer invites on the invited person\'s home screen, to accept or decline', async () => {
+    const http = () => request(app.getHttpServer());
+    const account = async (name: string) => {
+      const email = `${name.toLowerCase()}.inv${run}@example.com`;
+      const res = await http().post('/auth/signup').send({ name, email, password: 'correct horse battery' }).expect(201);
+      return { email, auth: { Authorization: `Bearer ${res.body.token}` } };
+    };
+    const tara = await account('Tara');
+    const vik = await account('Vik');
+    const h = `invhost${run}`;
+    await http().patch('/me').set(as(h)).send({ name: 'Nisha Rao' }).expect(200);
+    const created = await http().post('/events').set(as(h)).send({ name: 'Wedding shoot' }).expect(201);
+    const eventId = created.body.id as string;
+    await upgrade(as(h), eventId, 'celebration'); // 2 photographer slots
+    const invites = `/events/${eventId}/photographer-invites`;
+    const t = (await http().post(invites).set(as(h)).send({ name: 'Tara', email: tara.email }).expect(201)).body.invite as { id: string; emailed: boolean };
+    const v = (await http().post(invites).set(as(h)).send({ name: 'Vik', email: vik.email }).expect(201)).body.invite as { id: string };
+
+    // The invite waits on Tara's home screen, with the event and who sent it. Nobody else sees it.
+    const mine = (await http().get('/me/invites').set(tara.auth).expect(200)).body;
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ id: t.id, eventId, hostName: 'Nisha Rao', event: { name: 'Wedding shoot' } });
+    expect((await http().get('/me/invites').set(as(`stranger${run}`)).expect(200)).body).toEqual([]);
+    await http().post(`/me/invites/${t.id}/accept`).set(vik.auth).expect(404);
+
+    // No mail service in tests: sending again says so, and the invite stays.
+    expect(t.emailed).toBe(false);
+    await http().post(`${invites}/${t.id}/resend`).set(as(h)).expect(503);
+    await http().post(`${invites}/${t.id}/resend`).set(tara.auth).expect(404);
+
+    // Accept: in as the photographer, and the invite is gone from her home screen and the host's list.
+    const joined = await http().post(`/me/invites/${t.id}/accept`).set(tara.auth).expect(201);
+    expect(joined.body).toMatchObject({ id: eventId, role: 'photographer' });
+    expect((await http().get('/me/invites').set(tara.auth).expect(200)).body).toEqual([]);
+
+    // Decline: the slot goes back to the host.
+    await http().post(`/me/invites/${v.id}/decline`).set(vik.auth).expect(204);
+    expect((await http().get(invites).set(as(h)).expect(200)).body).toEqual([]);
+    await http().post(`/me/invites/${v.id}/accept`).set(vik.auth).expect(404);
+    expect((await http().get(`/events/${eventId}`).set(as(h)).expect(200)).body.photographerCount).toBe(1);
+  });
+
+  it('lists what you bought, and puts a payment that never reached its event onto one', async () => {
+    const http = () => request(app.getHttpServer());
+    const h = `buyer${run}`;
+    const who = as(h);
+    const userId = (await http().get('/me').set(who).expect(200)).body.id as string;
+    const a = (await http().post('/events').set(who).send({ name: 'Paid party' }).expect(201)).body.id as string;
+    const b = (await http().post('/events').set(who).send({ name: 'Second party' }).expect(201)).body.id as string;
+    const c = (await http().post('/events').set(who).send({ name: 'Third party' }).expect(201)).body.id as string;
+    await upgrade(who, a, 'party');
+    await upgrade(who, c, 'party');
+
+    // Paid in the store for Free → Celebration, but the app closed before telling us.
+    const lost = `lost-${randomUUID()}`;
+    payments.set(userId, [
+      ...(payments.get(userId) ?? []),
+      { transactionId: lost, productId: upgradeProductId('free', 'celebration'), store: 'app_store', sandbox: true, purchasedAt: new Date() },
+    ]);
+    const overview = (await http().get('/me/purchases').set(who).expect(200)).body;
+    expect(overview.storeChecked).toBe(true);
+    expect(overview.applied.map((p: { eventName: string; from: string; plan: string }) => [p.eventName, p.from, p.plan]).sort()).toEqual([
+      ['Paid party', 'free', 'party'],
+      ['Third party', 'free', 'party'],
+    ]);
+    expect(overview.unused).toHaveLength(1);
+    // Only an event still on Free can take it.
+    expect(overview.unused[0]).toMatchObject({ transactionId: lost, from: 'free', plan: 'celebration', sandbox: true, events: [{ id: b, name: 'Second party' }] });
+
+    // Not onto an event on another package, nor someone else's event; then onto the right one, once.
+    expect((await http().post('/me/purchases/apply').set(who).send({ transactionId: lost, eventId: a }).expect(400)).body.message).toMatch(/Paid party is on Party/);
+    const other = (await http().post('/events').set(as(`notmine${run}`)).send({ name: 'Not yours' }).expect(201)).body.id as string;
+    await http().post('/me/purchases/apply').set(who).send({ transactionId: lost, eventId: other }).expect(404);
+    expect((await http().post('/me/purchases/apply').set(who).send({ transactionId: lost, eventId: b }).expect(201)).body.plan).toBe('celebration');
+    await http().post('/me/purchases/apply').set(who).send({ transactionId: lost, eventId: b }).expect(400);
+    const after = (await http().get('/me/purchases').set(who).expect(200)).body;
+    expect(after.unused).toEqual([]);
+    expect(after.applied.find((p: { transactionId: string }) => p.transactionId === lost)).toMatchObject({ eventName: 'Second party', plan: 'celebration', priceInr: expect.any(Number) });
+  });
+
   it('takes videos and voice notes, within their own time limits, checked against the file', async () => {
     const http = () => request(app.getHttpServer());
     const box = (type: string, body: Buffer) => {

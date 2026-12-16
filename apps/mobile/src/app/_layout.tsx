@@ -162,6 +162,7 @@ function AppStack() {
         {/* As tall as its contents, like the prototype's profile sheet. */}
         <Stack.Screen name="profile" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="edit-profile" options={{ animation: 'fade' }} />
+        <Stack.Screen name="account" />
         <Stack.Screen name="download" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="plans" options={sheet} />
         {/* A locked control's tap: which package has it, and Upgrade right there. */}

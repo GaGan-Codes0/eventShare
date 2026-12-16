@@ -25,7 +25,7 @@ describe('RevenueCatService', () => {
   it("finds the user's payment by RevenueCat's id or the store's id", async () => {
     const fetch = answer(subscriber);
     vi.stubGlobal('fetch', fetch);
-    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test' } as Env);
+    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test', REVENUECAT_API_URL: 'https://api.revenuecat.com' } as Env);
 
     const byStoreId = await rc.findPurchase('user-1', PARTY, '2000000999');
     expect(byStoreId).toEqual({ transactionId: 'rc_1', productId: PARTY, store: 'app_store', sandbox: true, purchasedAt: new Date('2026-11-19T10:00:00Z') });
@@ -38,7 +38,7 @@ describe('RevenueCatService', () => {
 
   it('does not accept a payment for another package or an unknown id', async () => {
     vi.stubGlobal('fetch', answer(subscriber));
-    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test' } as Env);
+    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test', REVENUECAT_API_URL: 'https://api.revenuecat.com' } as Env);
     expect(await rc.findPurchase('user-1', 'in.co.klyra.eventshare.branded', 'rc_1')).toBeNull();
     expect(await rc.findPurchase('user-1', PARTY, 'rc_other')).toBeNull();
   });
@@ -53,7 +53,7 @@ describe('RevenueCatService', () => {
       },
     };
     vi.stubGlobal('fetch', answer(body));
-    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test' } as Env);
+    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test', REVENUECAT_API_URL: 'https://api.revenuecat.com' } as Env);
     const all = await rc.purchases('user-1');
     expect(all.map((p) => [p.transactionId, p.productId])).toEqual([
       ['rc_0', 'in.co.klyra.eventshare.party_to_branded'],
@@ -64,7 +64,7 @@ describe('RevenueCatService', () => {
 
   it('asks to try again when RevenueCat fails', async () => {
     vi.stubGlobal('fetch', answer({ message: 'nope' }, 500));
-    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test' } as Env);
+    const rc = new RevenueCatService({ REVENUECAT_SECRET_KEY: 'sk_test', REVENUECAT_API_URL: 'https://api.revenuecat.com' } as Env);
     await expect(rc.findPurchase('user-1', PARTY, 'rc_1')).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 });

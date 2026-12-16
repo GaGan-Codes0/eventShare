@@ -18,6 +18,8 @@ export type PhotographerInviteMail = {
   /** The line above the name, e.g. "the wedding of" (empty for other events). */
   eventKind: string;
   joinCode: string;
+  /** The event's unguessable invite token: the link in the email uses it. */
+  inviteToken?: string;
   dateLabel: string | null;
 };
 
@@ -72,7 +74,9 @@ export class MailService {
     const first = m.name.split(' ')[0] || m.name;
     // The invite page link, not eventshare://: mail apps drop custom-scheme links, and this one opens
     // Klickers when it's installed and otherwise shows the code with the App Store button.
-    const link = `https://klickers.app/j/${encodeURIComponent(m.joinCode)}`;
+    const link = m.inviteToken
+      ? `https://klickers.app/j/${m.inviteToken}?code=${encodeURIComponent(m.joinCode)}`
+      : `https://klickers.app/j/${encodeURIComponent(m.joinCode)}`;
     const subject = `${m.hostName} invited you to shoot ${m.eventName}`;
     const text = [
       `Hi ${first},`,
@@ -82,9 +86,11 @@ export class MailService {
       ``,
       `1. Get the ${APP} app.`,
       `2. Sign in with this email address: ${m.to}`,
-      `3. Tap Join an event and enter the code: ${code}`,
+      `3. The invite is waiting on your home screen: tap Accept.`,
       ``,
-      `You'll come in as the photographer automatically.`,
+      `Or open this link on your phone: ${link}`,
+      `Or tap Join an event and enter the code: ${code}`,
+      `Either way, you come in as the photographer.`,
       ``,
       `${APP} · Every photo, everyone's.`,
     ].join('\n');
@@ -256,7 +262,7 @@ ${
 <tr><td style="padding:20px 28px 0"><table role="presentation" cellspacing="0" cellpadding="0">
   ${step(1, `Get the <b>${APP}</b> app.`)}
   ${step(2, `Sign in with this email: <b>${esc(m.to)}</b>`)}
-  ${step(3, `Tap <b>Join an event</b> and enter the code above.`)}
+  ${step(3, `The invite is waiting on your home screen: tap <b>Accept</b>. Or tap <b>Join an event</b> and enter the code above.`)}
 </table></td></tr>
 <tr><td style="padding:22px 28px 0" align="center">
   <a href="${esc(link)}" style="display:inline-block;background:#385447;color:#FFFEFA;text-decoration:none;font:600 15px/48px ${sans};padding:0 26px;border-radius:14px">Open in ${APP}</a>

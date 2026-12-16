@@ -1,5 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import {
+  applyPurchaseSchema,
+  type ApplyPurchaseInput,
   answerJoinRequestSchema,
   type AnswerJoinRequestInput,
   changePlanSchema,
@@ -145,6 +147,43 @@ export class EventsController {
     @Body(new ZodPipe(invitePhotographerSchema)) body: InvitePhotographerData,
   ) {
     return this.events.invitePhotographer(id, user.id, body);
+  }
+
+  @Post('events/:id/photographer-invites/:inviteId/resend')
+  resendPhotographerInvite(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('inviteId', ParseUUIDPipe) inviteId: string,
+  ) {
+    return this.events.resendPhotographerInvite(id, user.id, inviteId);
+  }
+
+  /** Invites to photograph other people's events, shown on the home screen. */
+  @Get('me/invites')
+  myInvites(@CurrentUser() user: AuthUser) {
+    return this.events.myInvites(user.id);
+  }
+
+  @Post('me/invites/:inviteId/accept')
+  acceptMyInvite(@CurrentUser() user: AuthUser, @Param('inviteId', ParseUUIDPipe) inviteId: string) {
+    return this.events.acceptMyInvite(user.id, inviteId);
+  }
+
+  @Post('me/invites/:inviteId/decline')
+  @HttpCode(204)
+  declineMyInvite(@CurrentUser() user: AuthUser, @Param('inviteId', ParseUUIDPipe) inviteId: string) {
+    return this.events.declineMyInvite(user.id, inviteId);
+  }
+
+  /** Account → Purchases: what was bought, and payments that never reached an event. */
+  @Get('me/purchases')
+  myPurchases(@CurrentUser() user: AuthUser) {
+    return this.events.myPurchases(user.id);
+  }
+
+  @Post('me/purchases/apply')
+  applyPurchase(@CurrentUser() user: AuthUser, @Body(new ZodPipe(applyPurchaseSchema)) body: ApplyPurchaseInput) {
+    return this.events.applyPurchase(user.id, body);
   }
 
   @Delete('events/:id/photographer-invites/:inviteId')

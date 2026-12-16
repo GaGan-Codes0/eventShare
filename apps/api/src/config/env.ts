@@ -67,6 +67,8 @@ const envSchema = z
       .optional()
       .transform((v) => (v && !v.includes('BEGIN') ? Buffer.from(v, 'base64').toString('utf8') : v?.replace(/\\n/g, '\n'))),
 
+    /** Where RevenueCat's REST API is. Only changed to point a local test server at a stand-in. */
+    REVENUECAT_API_URL: z.url().default('https://api.revenuecat.com'),
     /** Resend (resend.com) sends the photographer invite emails. Without a key, invites still work but no email goes out. */
     RESEND_API_KEY: z.string().optional(),
     /** Who the emails come from: an address on a domain verified in Resend, e.g. `Klickers <invites@klyra.in>`. */

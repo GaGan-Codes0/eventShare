@@ -13,9 +13,9 @@ import {
   type RemovalReason,
 } from '@eventshare/shared';
 import { router } from 'expo-router';
-import { Aperture, Ban, Check, Lock, Mail, MoreHorizontal, Plus, Trash2, UserMinus, UserPlus, X } from 'lucide-react-native';
+import { Aperture, Ban, Check, Lock, Mail, MoreHorizontal, Plus, Share2, Trash2, UserMinus, UserPlus, X } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
-import { Alert, Modal, Pressable, RefreshControl, ScrollView, Switch, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, RefreshControl, ScrollView, Share, Switch, TextInput, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -26,9 +26,10 @@ import { HostHeader } from '@/features/events/event-header';
 import { packageName, planOf, PlanLock, unlock } from '@/features/events/plan';
 import { NoEventYet } from '@/features/events/no-event';
 import { useCurrentEvent } from '@/features/events/use-current-event';
-import { useAnswerJoinRequest, useCancelPhotographerInvite, useDecideRefill, useJoinRequests, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
+import { useAnswerJoinRequest, useCancelPhotographerInvite, useDecideRefill, useJoinRequests, useResendInvite, useInvitePhotographer, useMe, useMembers, usePhotographerInvites, useRefillRequests, useRemoveMember, useSetMemberRole } from '@/services/api/hooks';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { makeStyles, useTheme } from '@/theme';
+import { formatCode, joinLink } from '@/utils/format';
 
 /** Host: the designated photographers (up to 3) and every guest with their shots used. */
 export default function People() {
@@ -52,6 +53,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const pull = usePullToRefresh(() => [members.refetch(), invites.refetch(), waiting.refetch()]);
   const invite = useInvitePhotographer(event.id);
   const cancelInvite = useCancelPhotographerInvite(event.id);
+  const resend = useResendInvite(event.id);
   const refills = useRefillRequests(event.id);
   const decide = useDecideRefill(event.id);
   const [picking, setPicking] = useState(false);
@@ -116,6 +118,21 @@ function PeopleBody({ event }: { event: EventDetail }) {
         else toast(`${first} is invited, but the email didn't go out. Share the event code; they join as photographer with ${res.invite.email}`);
       },
       onError: (e) => Alert.alert("Couldn't invite", e.message),
+    });
+  }
+
+  function sendAgain(i: PhotographerInvite) {
+    resend.mutate(i.id, {
+      onSuccess: () => toast(`Invite sent to ${i.email}`),
+      onError: (e) => Alert.alert('The email didn’t go out', e.message),
+    });
+  }
+
+  /** The fallback that always works: the code (and link), from the host's own phone. */
+  function shareCode(i: PhotographerInvite) {
+    const first = i.name.split(' ')[0] || i.name;
+    void Share.share({
+      message: `Hi ${first}, you're the photographer for ${event.name} on Klickers. Sign in with ${i.email}, then open this link or enter the code ${formatCode(event.joinCode)}:\n${joinLink(event)}`,
     });
   }
 
@@ -341,18 +358,43 @@ function PeopleBody({ event }: { event: EventDetail }) {
                   {i.email}
                 </Text>
               </View>
-              <View style={[styles.statusPill, styles.invitedPill]}>
-                <Text variant="caption" style={styles.invitedText}>
-                  {i.emailed ? 'Invite sent' : 'Invited'}
+              <View style={[styles.statusPill, i.emailed ? styles.invitedPill : styles.unsentPill]}>
+                <Text variant="caption" style={i.emailed ? styles.invitedText : styles.unsentText}>
+                  {i.emailed ? 'Invite sent' : 'Email not sent'}
                 </Text>
               </View>
             </View>
+            {/* The invite also waits in their app once they sign in with this email. */}
+            <Text variant="caption" color="muted">
+              {i.emailed
+                ? `It's also waiting in their Klickers app once they sign in with ${i.email}.`
+                : `The email didn't go out. They'll still see the invite in Klickers when they sign in with ${i.email}, or send them the event code.`}
+            </Text>
             <View style={styles.track} />
             <View style={styles.cardFoot}>
               <Text variant="caption" color="muted" style={{ fontFamily: fonts.mono }}>
                 0 of {pool} shared uploads
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Cancel ${i.name}'s invite`} hitSlop={8} onPress={() => confirmCancel(i)}>
+            </View>
+            <View style={styles.inviteActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Send ${i.name}'s invite email again`}
+                disabled={resend.isPending}
+                onPress={() => sendAgain(i)}
+                style={({ pressed }) => [styles.inviteAction, pressed && { backgroundColor: colors.sage }]}>
+                <Mail size={14} color={colors.ink} />
+                <Text variant="label">{resend.isPending && resend.variables === i.id ? 'Sending…' : 'Send again'}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Share the event code with ${i.name}`}
+                onPress={() => shareCode(i)}
+                style={({ pressed }) => [styles.inviteAction, pressed && { backgroundColor: colors.sage }]}>
+                <Share2 size={14} color={colors.ink} />
+                <Text variant="label">Share code</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Cancel ${i.name}'s invite`} hitSlop={8} onPress={() => confirmCancel(i)} style={styles.inviteRemove}>
                 <Text variant="label" color="danger">
                   Remove
                 </Text>
@@ -749,6 +791,11 @@ const useStyles = makeStyles(({ colors }) => ({
   field: { height: 46, paddingHorizontal: 14, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, fontSize: 15 },
   invitedPill: { backgroundColor: '#F3E9D6' },
   invitedText: { color: '#806F46' },
+  unsentPill: { backgroundColor: colors.dangerBg },
+  unsentText: { color: colors.danger },
+  inviteActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs },
+  inviteAction: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: colors.field, borderWidth: 1, borderColor: colors.line },
+  inviteRemove: { marginLeft: 'auto', paddingHorizontal: space.xs },
   grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: colors.lineStrong, marginBottom: space.xs },
   pickHead: { marginTop: space.sm },
   pick: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm + 2, borderBottomWidth: 0.5, borderBottomColor: colors.line },

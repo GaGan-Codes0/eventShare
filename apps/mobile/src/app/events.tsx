@@ -12,6 +12,7 @@ import { EventCard } from '@/features/events/event-card';
 import { openEvent } from '@/features/events/open-event';
 import { byWhen } from '@/features/events/order';
 import { EventRow } from '@/features/home/event-row';
+import { InviteCards } from '@/features/home/invite-cards';
 import { BigActionCard, JoinCards } from '@/features/home/join-cards';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { useEvents, useEventsReady, useMe } from '@/services/api/hooks';
@@ -39,7 +40,7 @@ export default function Home() {
       <FocusStatusBar style="dark" />
       <Header
         right={
-          <Pressable accessibilityLabel="Your profile" hitSlop={8} onPress={() => router.push('/profile')}>
+          <Pressable accessibilityLabel="Your profile" hitSlop={8} onPress={() => router.push('/account')}>
             <Avatar name={me.data?.name ?? ''} uri={me.data?.avatarUrl} />
           </Pressable>
         }
@@ -55,6 +56,7 @@ export default function Home() {
         {tab === 'join' && (
           <>
             <Intro eyebrow={`Hi ${me.data?.name.split(' ')[0] ?? 'there'}`} lead="Join an" emphasis="event." line="Your host shared a QR code or a 6-digit code. Either one gets you in." />
+            <InviteCards />
             <JoinCards />
             {/* Right under joining, so it's never below the fold. */}
             <Pressable accessibilityRole="button" onPress={() => router.push('/create-event')} style={styles.hostLink}>
@@ -75,6 +77,7 @@ export default function Home() {
         {tab === 'events' && (
           <>
             <Intro eyebrow="All in one place" lead="My" emphasis="events." line="Everything you’ve joined, and everything you’re hosting." />
+            <InviteCards />
             <Text variant="eyebrow">Attending</Text>
             {attending.length ? (
               <View style={styles.list}>

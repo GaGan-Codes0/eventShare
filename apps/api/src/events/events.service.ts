@@ -9,6 +9,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   DEFAULT_GUEST_PHOTO_LIMIT,
@@ -53,6 +54,13 @@ import {
   type InvitePhotographerResult,
   type Member,
   type PhotographerInvite,
+  type MyPhotographerInvite,
+  type PurchaseRecord,
+  type UnusedPurchase,
+  type PurchasesOverview,
+  type ApplyPurchaseInput,
+  upgradeFromProductId,
+  upgradePriceInr,
   shootingPhase,
   type EventIdentity,
   type EventPlace,
@@ -842,19 +850,7 @@ export class EventsService {
         .insert(photographerInvites)
         .values({ eventId, name: input.name, email: input.email, invitedBy: hostId })
         .returning();
-      const sent = await this.mail.photographerInvite({
-        to: input.email,
-        name: input.name,
-        hostName: host?.name ?? 'Your host',
-        eventName: event.name,
-        eventKind: event.type === 'wedding' ? 'the wedding of' : '',
-        joinCode: event.joinCode,
-        dateLabel: event.startsAt
-          ? [event.startsAt, ...(event.endsAt ? [event.endsAt] : [])]
-              .map((d) => d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' }))
-              .join(' to ')
-          : null,
-      });
+      const sent = await this.sendInviteMail(event, host?.name ?? 'Your host', row);
       if (!sent) return { status: 'invited', invite: this.toInvite(row) };
       const [emailed] = await this.db.update(photographerInvites).set({ emailedAt: new Date() }).where(eq(photographerInvites.id, row.id)).returning();
       return { status: 'invited', invite: this.toInvite(emailed) };
@@ -874,6 +870,147 @@ export class EventsService {
       .where(and(eq(photographerInvites.id, inviteId), this.openInvites(eventId)))
       .returning({ id: photographerInvites.id });
     if (updated.length === 0) throw new NotFoundException('Invite not found');
+  }
+
+  private sendInviteMail(event: EventRow, hostName: string, invite: { email: string; name: string }) {
+    return this.mail.photographerInvite({
+      to: invite.email,
+      name: invite.name,
+      hostName,
+      eventName: event.name,
+      eventKind: event.type === 'wedding' ? 'the wedding of' : '',
+      joinCode: event.joinCode,
+      inviteToken: event.inviteToken,
+      dateLabel: event.startsAt
+        ? [event.startsAt, ...(event.endsAt ? [event.endsAt] : [])]
+            .map((d) => d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' }))
+            .join(' to ')
+        : null,
+    });
+  }
+
+  /** Host: send an invite's email again (it didn't arrive, or the first one failed). */
+  async resendPhotographerInvite(eventId: string, hostId: string, inviteId: string): Promise<PhotographerInvite> {
+    const { event } = await this.requireHost(eventId, hostId);
+    const invite = await this.db.query.photographerInvites.findFirst({
+      where: and(eq(photographerInvites.id, inviteId), this.openInvites(eventId)),
+    });
+    if (!invite) throw new NotFoundException('Invite not found');
+    const host = await this.db.query.users.findFirst({ where: eq(users.id, hostId) });
+    if (!(await this.sendInviteMail(event, host?.name ?? 'Your host', invite))) {
+      throw new ServiceUnavailableException(`The email to ${invite.email} didn't go out. Share the event code with them instead: they join as the photographer with that email.`);
+    }
+    const [emailed] = await this.db.update(photographerInvites).set({ emailedAt: new Date() }).where(eq(photographerInvites.id, invite.id)).returning();
+    return this.toInvite(emailed);
+  }
+
+  /** Invites to photograph other people's events, for this person's email, still open. */
+  async myInvites(userId: string): Promise<MyPhotographerInvite[]> {
+    const me = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
+    if (!me?.email) return [];
+    const rows = await this.db
+      .select({ invite: photographerInvites, event: events, hostName: users.name })
+      .from(photographerInvites)
+      .innerJoin(events, eq(events.id, photographerInvites.eventId))
+      .innerJoin(users, eq(users.id, photographerInvites.invitedBy))
+      .where(and(eq(photographerInvites.email, me.email), isNull(photographerInvites.acceptedAt), isNull(photographerInvites.cancelledAt), isNull(events.deletedAt)))
+      .orderBy(desc(photographerInvites.createdAt));
+    const out: MyPhotographerInvite[] = [];
+    for (const { invite, event, hostName } of rows) {
+      // Already photographing (or hosting) it: nothing to accept.
+      const member = await this.db.query.eventMembers.findFirst({
+        where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active')),
+      });
+      if (member && member.role !== 'member') continue;
+      if (member?.banned) continue;
+      out.push({ id: invite.id, eventId: event.id, hostName, invitedAt: invite.createdAt.toISOString(), event: await this.identity(event) });
+    }
+    return out;
+  }
+
+  /** Accept an invite from the home screen: in as the photographer, as if they'd opened the invite link. */
+  async acceptMyInvite(userId: string, inviteId: string): Promise<EventDetail> {
+    const invite = (await this.myInvites(userId)).find((i) => i.id === inviteId);
+    if (!invite) throw new NotFoundException('That invite was cancelled or has already been used');
+    const event = await this.db.query.events.findFirst({ where: eq(events.id, invite.eventId) });
+    if (!event) throw new NotFoundException('That event no longer exists');
+    return this.join(userId, event.inviteToken);
+  }
+
+  /** Not taking it: the invite closes and the host gets the photographer slot back. */
+  async declineMyInvite(userId: string, inviteId: string): Promise<void> {
+    const invite = (await this.myInvites(userId)).find((i) => i.id === inviteId);
+    if (!invite) throw new NotFoundException('That invite was cancelled or has already been used');
+    await this.db.update(photographerInvites).set({ cancelledAt: new Date() }).where(eq(photographerInvites.id, inviteId));
+    await this.realtime.touch(invite.eventId, 'rev');
+  }
+
+  /**
+   * Account → Purchases: every upgrade this person paid for, and any store payment that never
+   * reached an event (with the events it can still upgrade). The store is asked live; if it can't
+   * be reached, the applied ones still show.
+   */
+  async myPurchases(userId: string): Promise<PurchasesOverview> {
+    const rows = await this.db
+      .select({ p: eventPurchases, eventName: events.name, deletedAt: events.deletedAt })
+      .from(eventPurchases)
+      .leftJoin(events, eq(events.id, eventPurchases.eventId))
+      .where(eq(eventPurchases.userId, userId))
+      .orderBy(desc(eventPurchases.purchasedAt));
+    const applied: PurchaseRecord[] = rows.map(({ p, eventName, deletedAt }) => {
+      const move = upgradeFromProductId(p.productId) ?? { from: 'free' as PlanId, to: p.plan };
+      return {
+        transactionId: p.transactionId,
+        from: move.from,
+        plan: p.plan,
+        priceInr: upgradePriceInr(move.from, p.plan),
+        eventId: deletedAt ? null : p.eventId,
+        eventName: deletedAt ? null : eventName,
+        purchasedAt: p.purchasedAt.toISOString(),
+        store: p.store,
+        sandbox: p.sandbox,
+      };
+    });
+    let paid: Awaited<ReturnType<RevenueCatService['purchases']>>;
+    try {
+      paid = await this.revenueCat.purchases(userId);
+    } catch {
+      return { applied, unused: [], storeChecked: false };
+    }
+    const used = new Set(rows.map((r) => r.p.transactionId));
+    const hosted = await this.db
+      .select({ id: events.id, name: events.name, plan: events.plan })
+      .from(events)
+      .where(and(eq(events.ownerId, userId), isNull(events.deletedAt)))
+      .orderBy(desc(events.createdAt));
+    const unused: UnusedPurchase[] = [];
+    for (const p of paid) {
+      if (used.has(p.transactionId)) continue;
+      const move = upgradeFromProductId(p.productId);
+      if (!move) continue;
+      unused.push({
+        transactionId: p.transactionId,
+        from: move.from,
+        plan: move.to,
+        priceInr: upgradePriceInr(move.from, move.to),
+        purchasedAt: p.purchasedAt.toISOString(),
+        store: p.store,
+        sandbox: p.sandbox,
+        events: hosted.filter((e) => e.plan === move.from).map(({ id, name }) => ({ id, name })),
+      });
+    }
+    return { applied, unused: unused.reverse(), storeChecked: true };
+  }
+
+  /** Account → Purchases: put a payment that never reached an event onto one of your events. */
+  async applyPurchase(userId: string, input: ApplyPurchaseInput): Promise<EventDetail> {
+    const unused = (await this.myPurchases(userId)).unused.find((p) => p.transactionId === input.transactionId);
+    if (!unused) throw new BadRequestException('That payment has already been used, or we couldn’t find it. Tap Restore purchases and try again.');
+    const { event } = await this.requireHost(input.eventId, userId);
+    if (event.plan !== unused.from) {
+      throw new BadRequestException(`This payment upgrades an event on ${PLANS[unused.from].name}; ${event.name} is on ${PLANS[event.plan].name}.`);
+    }
+    return this.changePlan(input.eventId, userId, { plan: unused.plan, transactionId: unused.transactionId }, false);
   }
 
   /** On joining: an open invite for this person's email makes them the photographer. */
