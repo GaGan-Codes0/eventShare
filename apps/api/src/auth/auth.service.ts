@@ -114,7 +114,17 @@ export class AuthService {
   /** Finds the user for a sign-in provider's account: by its id, then by verified email, else a new one. */
   private async externalUser(authId: string, email: string | null, name?: string) {
     const known = await this.db.query.users.findFirst({ where: and(eq(users.authId, authId), isNull(users.deletedAt)) });
-    if (known) return known;
+    if (known) {
+      // Never drop an email: an account made without one picks it up the next time the provider sends it.
+      if (!known.email && email) {
+        const taken = await this.db.query.users.findFirst({ where: eq(users.email, email) });
+        if (!taken) {
+          const [updated] = await this.db.update(users).set({ email }).where(eq(users.id, known.id)).returning();
+          return updated;
+        }
+      }
+      return known;
+    }
     if (email) {
       const byEmail = await this.db.query.users.findFirst({ where: and(eq(users.email, email), isNull(users.deletedAt)) });
       // A password account's email was only typed in, never proven. Signing Apple's or Google's

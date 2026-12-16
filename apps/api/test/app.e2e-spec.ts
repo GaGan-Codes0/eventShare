@@ -18,7 +18,8 @@ import { WebSocket } from 'ws';
 import { AppModule } from './../src/app.module.js';
 import { ENV, loadEnv } from './../src/config/env.js';
 import { DB, type Db } from './../src/db/db.module.js';
-import { events as eventsTable } from './../src/db/schema.js';
+import { events as eventsTable, users as usersTable } from './../src/db/schema.js';
+import { RemindersService } from './../src/notifications/reminders.service.js';
 import { MailService } from './../src/mail/mail.service.js';
 import { PhotosService } from './../src/photos/photos.service.js';
 import { RevenueCatService, type VerifiedPurchase } from './../src/purchases/revenuecat.service.js';
@@ -641,6 +642,112 @@ describe('core flow (e2e)', () => {
     const after = (await http().get('/me/purchases').set(who).expect(200)).body;
     expect(after.unused).toEqual([]);
     expect(after.applied.find((p: { transactionId: string }) => p.transactionId === lost)).toMatchObject({ eventName: 'Second party', plan: 'celebration', priceInr: expect.any(Number) });
+
+    // One payment's page: in place; and if the event somehow lost the package, Restore puts it back.
+    const detail = (await http().get(`/me/purchases/${lost}`).set(who).expect(200)).body;
+    expect(detail).toMatchObject({ title: 'Celebration', eventId: b, unused: null, status: { tone: 'ok' } });
+    expect(detail.rows.map((r: { label: string }) => r.label)).toEqual(['Package', 'Event', 'Amount', 'Paid on', 'Paid with', 'Payment id']);
+    await app.get<Db>(DB).update(eventsTable).set({ plan: 'free' }).where(eq(eventsTable.id, b));
+    expect((await http().get(`/me/purchases/${lost}`).set(who).expect(200)).body.status.tone).toBe('notice');
+    const restored = (await http().post(`/me/purchases/${lost}/restore`).set(who).expect(201)).body;
+    expect(restored.message).toBe('Restored: Second party is back on Celebration.');
+    expect((await http().get(`/events/${b}`).set(who).expect(200)).body.plan).toBe('celebration');
+    expect((await http().post(`/me/purchases/${lost}/restore`).set(who).expect(201)).body.message).toMatch(/^All good/);
+    await http().get(`/me/purchases/${lost}`).set(as(`notmine${run}`)).expect(404);
+  });
+
+  it('tells hosts who joins, invites guests by email, and reminds everyone of the dates', async () => {
+    const http = () => request(app.getHttpServer());
+    const h = as(`nhost${run}`);
+    const g = as(`nguest${run}`);
+    await http().patch('/me').set(h).send({ name: 'Mira Host' }).expect(200);
+    await http().patch('/me').set(g).send({ name: 'Ravi Guest' }).expect(200);
+    const tomorrow = new Date();
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    tomorrow.setUTCHours(6, 30, 0, 0); // midday in India
+    const created = (await http().post('/events').set(h).send({ name: 'Notify party', startsAt: tomorrow.toISOString() }).expect(201)).body;
+    const eventId = created.id as string;
+    type Page = { items: { id: string; kind: string; title: string; body: string; read: boolean; action: { type: string } }[]; unread: number };
+    const page = async (who: Record<string, string>) => (await http().get('/me/notifications').set(who).expect(200)).body as Page;
+
+    // Someone joins: the host hears about it, once, and it opens People.
+    await http().post('/join').set(g).send({ code: created.joinCode }).expect(201);
+    await http().post('/join').set(g).send({ code: created.joinCode }).expect(201);
+    let host = await page(h);
+    expect(host.items.filter((n) => n.kind === 'joined')).toHaveLength(1);
+    expect(host.items[0]).toMatchObject({ kind: 'joined', title: 'Ravi Guest joined Notify party', read: false, action: { type: 'people' } });
+    expect(host.unread).toBe(1);
+    await http().post('/me/notifications/read').set(h).send({}).expect(204);
+    expect((await page(h)).unread).toBe(0);
+
+    // A guest invite by email to someone already on Klickers: it's in their notifications at once,
+    // they accept as a guest (no photographer slot), and the host is told.
+    const email = `lena.n${run}@example.com`;
+    const lena = (await http().post('/auth/signup').send({ name: 'Lena', email, password: 'correct horse battery' }).expect(201)).body.token as string;
+    const lenaAuth = { Authorization: `Bearer ${lena}` };
+    const invite = (await http().post(`/events/${eventId}/photographer-invites`).set(h).send({ name: 'Lena', email, role: 'member' }).expect(201)).body.invite;
+    expect(invite).toMatchObject({ role: 'member' });
+    const lenaPage = await page(lenaAuth);
+    expect(lenaPage.items[0]).toMatchObject({ kind: 'invite', title: 'Mira Host invited you to Notify party', action: { type: 'invites' } });
+    const mine = (await http().get('/me/invites').set(lenaAuth).expect(200)).body;
+    expect(mine[0]).toMatchObject({ id: invite.id, role: 'member' });
+    expect((await http().post(`/me/invites/${invite.id}/accept`).set(lenaAuth).expect(201)).body.role).toBe('member');
+    host = await page(h);
+    expect(host.items[0]).toMatchObject({ kind: 'invite_answered', title: 'Lena accepted your invite', body: 'They’ve joined Notify party.' });
+
+    // A phone registers for push (none is sent in tests: no APNs key).
+    await http().post('/me/push-token').set(g).send({ token: `tok${run}abcdef`, platform: 'ios', sandbox: true }).expect(204);
+    await http().post('/me/push-token/remove').set(g).send({ token: `tok${run}abcdef` }).expect(204);
+
+    // Reminders: the day before (from 9am), then the first morning; each once.
+    const reminders = app.get(RemindersService);
+    const opens = tomorrow.getTime() - 12 * 3600_000;
+    await reminders.run(opens - 10 * 3600_000);
+    await reminders.run(opens - 9 * 3600_000);
+    const guestPage = await page(g);
+    expect(guestPage.items.filter((n) => n.kind === 'starts_tomorrow')).toHaveLength(1);
+    expect(guestPage.items.find((n) => n.kind === 'starts_tomorrow')).toMatchObject({ title: 'Tomorrow: Notify party', action: { type: 'event' } });
+    await reminders.run(opens + 9 * 3600_000);
+    expect((await page(h)).items.find((n) => n.kind === 'starts_today')).toMatchObject({ title: 'Notify party is today' });
+  });
+
+  it('confirms an added email with a code, and invites to it then find the account', async () => {
+    const http = () => request(app.getHttpServer());
+    const handle = `hidden${run}`;
+    const who = as(handle);
+    const me = (await http().get('/me').set(who).expect(200)).body;
+    // As if they'd signed in with Apple's "Hide my email".
+    await app.get<Db>(DB).update(usersTable).set({ email: `${run}x@privaterelay.appleid.com` }).where(eq(usersTable.id, me.id));
+    expect((await http().get('/me').set(who).expect(200)).body).toMatchObject({ emailHidden: true, needsEmail: true });
+
+    const codes = new Map<string, string>();
+    const mail = app.get(MailService);
+    const original = mail.emailCode.bind(mail);
+    mail.emailCode = async (m) => {
+      codes.set(m.to, m.code);
+      return true;
+    };
+    try {
+      const email = `real.${run}@example.com`;
+      await http().post('/me/email/code').set(who).send({ email }).expect(204);
+      await http().post('/me/email/code').set(who).send({ email }).expect(429);
+      const code = codes.get(email)!;
+      const wrong = code === '000000' ? '111111' : '000000';
+      await http().post('/me/email/verify').set(who).send({ email, code: wrong }).expect(400);
+      await http().post('/me/email/verify').set(who).send({ email: `other.${run}@example.com`, code }).expect(400);
+      const verified = (await http().post('/me/email/verify').set(who).send({ email, code }).expect(201)).body;
+      expect(verified).toMatchObject({ email, needsEmail: false });
+
+      // A photographer invite to that address now waits for them, and makes them the photographer.
+      const host = as(`ehost${run}`);
+      const event = (await http().post('/events').set(host).send({ name: 'Email party' }).expect(201)).body;
+      const invite = (await http().post(`/events/${event.id}/photographer-invites`).set(host).send({ name: 'Hidden', email }).expect(201)).body.invite;
+      expect((await http().get('/me/invites').set(who).expect(200)).body[0]).toMatchObject({ id: invite.id, role: 'photographer' });
+      expect((await http().get('/me/notifications').set(who).expect(200)).body.items[0]).toMatchObject({ kind: 'invite', title: expect.stringContaining('photograph Email party') });
+      expect((await http().post(`/me/invites/${invite.id}/accept`).set(who).expect(201)).body.role).toBe('photographer');
+    } finally {
+      mail.emailCode = original;
+    }
   });
 
   it('takes videos and voice notes, within their own time limits, checked against the file', async () => {

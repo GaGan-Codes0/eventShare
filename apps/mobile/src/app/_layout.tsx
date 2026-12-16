@@ -21,6 +21,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Toaster } from '@/components/toast';
 import { radius } from '@/constants/theme';
 import { refreshNewest } from '@/features/gallery/live';
+import { PushSync } from '@/features/notifications/push-sync';
 import { initUploadQueue, onPhotoUploaded, onSlotReserved, setAfterUpload } from '@/features/uploads/queue';
 import { isRetryable } from '@/services/api/client';
 import { keys } from '@/services/api/hooks';
@@ -120,6 +121,7 @@ export default function RootLayout() {
       <ThemeProvider theme={defaultTheme}>
         <StatusBar style="dark" />
         <AppStack />
+        <PushSync />
         <Toaster />
       </ThemeProvider>
       </KeyboardProvider>
@@ -163,6 +165,9 @@ function AppStack() {
         <Stack.Screen name="profile" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="edit-profile" options={{ animation: 'fade' }} />
         <Stack.Screen name="account" />
+        <Stack.Screen name="notifications" />
+        <Stack.Screen name="purchases/index" />
+        <Stack.Screen name="purchases/[id]" />
         <Stack.Screen name="download" options={{ ...sheet, sheetAllowedDetents: 'fitToContents' }} />
         <Stack.Screen name="plans" options={sheet} />
         {/* A locked control's tap: which package has it, and Upgrade right there. */}

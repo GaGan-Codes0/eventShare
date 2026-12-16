@@ -59,6 +59,10 @@ import {
   type UnusedPurchase,
   type PurchasesOverview,
   type ApplyPurchaseInput,
+  PLAN_IDS,
+  type PurchaseDetail,
+  type RestorePurchaseResult,
+  type InviteRole,
   upgradeFromProductId,
   upgradePriceInr,
   shootingPhase,
@@ -76,6 +80,7 @@ import sharp from 'sharp';
 import { DB, type Db } from '../db/db.module.js';
 import { eventArchives, eventJoinRequests, eventMembers, eventPurchases, events, eventTurnedAway, faceProfiles, photoFaces, photographerInvites, photoLikes, photoReports, photos, shotRefillRequests, userBlocks, users } from '../db/schema.js';
 import { MailService } from '../mail/mail.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { RevenueCatService } from '../purchases/revenuecat.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
 import { RedisService } from '../redis/redis.service.js';
@@ -193,7 +198,68 @@ export class EventsService {
     private readonly realtime: RealtimeService,
     private readonly revenueCat: RevenueCatService,
     private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
   ) {}
+
+  /** Every email that finds this person's invites: the sign-in one, and a profile email they confirmed. */
+  private async emailsOf(userId: string): Promise<string[]> {
+    const u = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
+    if (!u) return [];
+    const all = [u.email, u.contactEmailVerifiedAt ? u.contactEmail : null].filter((e): e is string => Boolean(e));
+    return [...new Set(all.map((e) => e.toLowerCase()))];
+  }
+
+  /** The account an email belongs to (its sign-in email, or a confirmed profile email). */
+  private userByEmail(email: string) {
+    return this.db.query.users.findFirst({
+      where: and(isNull(users.deletedAt), or(eq(users.email, email), and(eq(users.contactEmail, email), isNotNull(users.contactEmailVerifiedAt)))),
+    });
+  }
+
+  /** This person's open invite to the event, if any (a photographer one over a guest one). */
+  private async openInviteFor(eventId: string, userId: string) {
+    const emails = await this.emailsOf(userId);
+    if (!emails.length) return undefined;
+    const rows = await this.db
+      .select()
+      .from(photographerInvites)
+      .where(and(this.openInvites(eventId), inArray(photographerInvites.email, emails)))
+      .orderBy(photographerInvites.createdAt);
+    return rows.find((r) => r.role === 'photographer') ?? rows[0];
+  }
+
+  /** The hosts of an event, to tell them who's joining. */
+  private async hostIds(eventId: string) {
+    const rows = await this.db
+      .select({ userId: eventMembers.userId })
+      .from(eventMembers)
+      .where(and(eq(eventMembers.eventId, eventId), eq(eventMembers.role, 'host'), eq(eventMembers.status, 'active')));
+    return rows.map((r) => r.userId);
+  }
+
+  private async nameOf(userId: string) {
+    return (await this.db.query.users.findFirst({ where: eq(users.id, userId) }))?.name ?? 'Someone';
+  }
+
+  /** The notification for an invite waiting on someone (the same words in the list and the push). */
+  private inviteNotice(invite: { id: string; role: InviteRole; eventId: string }, hostName: string, eventName: string) {
+    const guest = invite.role === 'member';
+    return {
+      kind: 'invite',
+      title: guest ? `${hostName} invited you to ${eventName}` : `${hostName} invited you to photograph ${eventName}`,
+      body: guest ? 'Tap to accept and join the shared album.' : 'Tap to accept: you’ll shoot as the event’s photographer, and your photos go live instantly.',
+      eventId: invite.eventId,
+      action: { type: 'invites' as const },
+      dedupeKey: `invite:${invite.id}`,
+    };
+  }
+
+  /** Makes sure each open invite for this person is in their notifications (e.g. after they confirm an email). */
+  async notifyOpenInvites(userId: string) {
+    for (const invite of await this.myInvites(userId)) {
+      await this.notifications.notify([userId], this.inviteNotice(invite, invite.hostName, invite.event.name));
+    }
+  }
 
   /**
    * The authorization check every event-scoped route goes through.
@@ -320,14 +386,7 @@ export class EventsService {
   }
 
   private async isInvitedPhotographer(eventId: string, userId: string) {
-    const user = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
-    if (!user?.email) return false;
-    const [invited] = await this.db
-      .select({ id: photographerInvites.id })
-      .from(photographerInvites)
-      .where(and(this.openInvites(eventId), eq(photographerInvites.email, user.email)))
-      .limit(1);
-    return Boolean(invited);
+    return (await this.openInviteFor(eventId, userId))?.role === 'photographer';
   }
 
   async preview(code: string, userId: string): Promise<EventPreview> {
@@ -365,9 +424,11 @@ export class EventsService {
     }
     // Removed but not banned: they can come back, as a guest, if there's room.
     const rejoining = existing?.status === 'removed';
+    let joinedNow = false;
     if (!existing || rejoining) {
       // Invited photographers have their own slot; everyone else counts against the package.
-      const invited = await this.isInvitedPhotographer(event.id, userId);
+      const invite = await this.openInviteFor(event.id, userId);
+      const invited = invite?.role === 'photographer';
       const { maxGuests } = limitsOf(event);
       if (!invited && (await this.guestCount(event.id)) >= maxGuests) {
         // Noted once per person, so the host sees that people are waiting to get in.
@@ -376,7 +437,17 @@ export class EventsService {
           .values({ eventId: event.id, userId })
           .onConflictDoNothing()
           .returning({ userId: eventTurnedAway.userId });
-        if (noted) await this.realtime.touch(event.id, 'rev');
+        if (noted) {
+          await this.realtime.touch(event.id, 'rev');
+          await this.notifications.notify(await this.hostIds(event.id), {
+            kind: 'turned_away',
+            title: `${await this.nameOf(userId)} couldn’t join ${event.name}`,
+            body: `It’s full (${maxGuests} guests). Make room in People, or upgrade the package to let more in.`,
+            eventId: event.id,
+            action: { type: 'people', eventId: event.id },
+            dedupeKey: `turned_away:${event.id}:${userId}`,
+          });
+        }
         const body: ApiError = {
           statusCode: 403,
           code: 'EVENT_FULL',
@@ -385,7 +456,8 @@ export class EventsService {
         throw new ForbiddenException(body);
       }
       // A typed code, on an event that approves new guests: the host is asked, and they wait.
-      if (!invited && event.approveGuests && !viaLink) await this.askToJoin(event, userId);
+      // Anyone invited by email (photographer or guest) is expected, so never waits.
+      if (!invite && event.approveGuests && !viaLink) await this.askToJoin(event, userId);
       await this.db.delete(eventTurnedAway).where(and(eq(eventTurnedAway.eventId, event.id), eq(eventTurnedAway.userId, userId)));
       if (rejoining) {
         await this.db
@@ -395,9 +467,34 @@ export class EventsService {
       } else {
         await this.db.insert(eventMembers).values({ eventId: event.id, userId, role: 'member' }).onConflictDoNothing();
       }
+      joinedNow = true;
     }
     // Invited by email to shoot this event: they come in as the photographer.
-    await this.claimInvite(event.id, userId);
+    const claimed = await this.claimInvite(event.id, userId);
+    if (claimed || joinedNow) {
+      const name = await this.nameOf(userId);
+      const hosts = (await this.hostIds(event.id)).filter((id) => id !== userId);
+      await this.notifications.notify(
+        hosts,
+        claimed
+          ? {
+              kind: 'invite_answered',
+              title: `${name} accepted your invite`,
+              body: claimed.role === 'photographer' ? `They’re photographing ${event.name}.` : `They’ve joined ${event.name}.`,
+              eventId: event.id,
+              action: { type: 'people', eventId: event.id },
+              dedupeKey: `invite_accepted:${claimed.id}`,
+            }
+          : {
+              kind: 'joined',
+              title: `${name} joined ${event.name}`,
+              body: 'See everyone who’s in, and what they add, in People.',
+              eventId: event.id,
+              action: { type: 'people', eventId: event.id },
+              dedupeKey: `joined:${event.id}:${userId}`,
+            },
+      );
+    }
     return this.detail(event.id, userId);
   }
 
@@ -548,7 +645,17 @@ export class EventsService {
       .values({ eventId: event.id, userId })
       .onConflictDoNothing()
       .returning({ userId: eventJoinRequests.userId });
-    if (asked) await this.realtime.touch(event.id, 'rev');
+    if (asked) {
+      await this.realtime.touch(event.id, 'rev');
+      await this.notifications.notify(await this.hostIds(event.id), {
+        kind: 'join_request',
+        title: `${await this.nameOf(userId)} wants to join ${event.name}`,
+        body: 'Let them in, or turn them down, in People.',
+        eventId: event.id,
+        action: { type: 'people', eventId: event.id },
+        dedupeKey: `join_request:${event.id}:${userId}`,
+      });
+    }
     const request = asked ? null : await this.db.query.eventJoinRequests.findFirst({ where: and(eq(eventJoinRequests.eventId, event.id), eq(eventJoinRequests.userId, userId)) });
     const declined = Boolean(request?.declinedAt);
     const body: ApiError = declined
@@ -578,6 +685,14 @@ export class EventsService {
     if (!approve) {
       await this.db.update(eventJoinRequests).set({ declinedAt: new Date() }).where(where);
       await this.realtime.touch(eventId, 'rev');
+      await this.notifications.notify([userId], {
+        kind: 'join_answered',
+        title: event.name,
+        body: 'The host didn’t let you in. If that’s a mistake, ask them for the invite link.',
+        eventId,
+        action: { type: 'none' },
+        dedupeKey: `join_declined:${eventId}:${userId}`,
+      });
       return;
     }
     const { maxGuests } = limitsOf(event);
@@ -600,6 +715,14 @@ export class EventsService {
       await tx.delete(eventTurnedAway).where(and(eq(eventTurnedAway.eventId, eventId), eq(eventTurnedAway.userId, userId)));
     });
     await this.realtime.touch(eventId, 'rev');
+    await this.notifications.notify([userId], {
+      kind: 'join_answered',
+      title: `You’re in: ${event.name}`,
+      body: 'The host let you in. Open the event to start taking photos.',
+      eventId,
+      action: { type: 'event', eventId, as: 'member' },
+      dedupeKey: `join_approved:${eventId}:${userId}`,
+    });
   }
 
   /**
@@ -743,7 +866,8 @@ export class EventsService {
     const target = await this.db.query.users.findFirst({ where: eq(users.id, targetUserId) });
     if (input.role === 'photographer') {
       // Their own open invite (if any) is the slot they're taking, so it doesn't count twice.
-      if ((await this.slotsUsed(eventId, targetUserId, target?.email ?? undefined)) >= limitsOf(event).photographers) this.slotsFull(event);
+      const own = await this.openInviteFor(eventId, targetUserId);
+      if ((await this.slotsUsed(eventId, targetUserId, own?.role === 'photographer' ? own.email : undefined)) >= limitsOf(event).photographers) this.slotsFull(event);
     }
     const updated = await this.db
       .update(eventMembers)
@@ -760,7 +884,17 @@ export class EventsService {
     const member = updated.length ? (await this.members(eventId, hostId)).find((m) => m.userId === targetUserId) : undefined;
     if (!member) throw new NotFoundException('Not a guest in this event');
     // Picked from the guests after being invited by email: that invite is done.
-    if (input.role === 'photographer' && target?.email) await this.closeInvite(eventId, target.email, targetUserId);
+    if (input.role === 'photographer' && target) {
+      await this.closeInvite(eventId, await this.emailsOf(targetUserId), targetUserId);
+      await this.notifications.notify([targetUserId], {
+        kind: 'role',
+        title: `You’re a photographer at ${event.name}`,
+        body: 'Your photos skip review and go live instantly, with a Photographer badge.',
+        eventId,
+        action: { type: 'event', eventId, as: 'member' },
+        dedupeKey: `photographer:${eventId}:${targetUserId}:${Date.now()}`,
+      });
+    }
     return member;
   }
 
@@ -784,7 +918,7 @@ export class EventsService {
       this.db
         .select({ n: count() })
         .from(photographerInvites)
-        .where(and(this.openInvites(eventId), ...(exceptEmail ? [ne(photographerInvites.email, exceptEmail)] : []))),
+        .where(and(this.openInvites(eventId), eq(photographerInvites.role, 'photographer'), ...(exceptEmail ? [ne(photographerInvites.email, exceptEmail)] : []))),
     ]);
     return (shooters?.n ?? 0) + (invites?.n ?? 0);
   }
@@ -805,7 +939,7 @@ export class EventsService {
   }
 
   private toInvite(row: typeof photographerInvites.$inferSelect): PhotographerInvite {
-    return { id: row.id, name: row.name, email: row.email, invitedAt: row.createdAt.toISOString(), emailed: Boolean(row.emailedAt) };
+    return { id: row.id, name: row.name, email: row.email, role: row.role, invitedAt: row.createdAt.toISOString(), emailed: Boolean(row.emailedAt) };
   }
 
   /** Host: the email invites still waiting to be taken up ("Invite sent"). */
@@ -823,7 +957,8 @@ export class EventsService {
   async invitePhotographer(eventId: string, hostId: string, input: InvitePhotographerData): Promise<InvitePhotographerResult> {
     const { event } = await this.requireHost(eventId, hostId);
     const host = await this.db.query.users.findFirst({ where: eq(users.id, hostId) });
-    if (host?.email === input.email) throw new BadRequestException("That's your own email. You're already the host.");
+    if ((await this.emailsOf(hostId)).includes(input.email)) throw new BadRequestException("That's your own email. You're already the host.");
+    const role: InviteRole = input.role ?? 'photographer';
 
     const [open] = await this.db
       .select({ id: photographerInvites.id })
@@ -832,25 +967,29 @@ export class EventsService {
       .limit(1);
     if (open) throw new ConflictException(`${input.email} already has an invite`);
 
-    const user = await this.db.query.users.findFirst({ where: eq(users.email, input.email) });
+    const user = await this.userByEmail(input.email);
     const member = user
       ? await this.db.query.eventMembers.findFirst({
           where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, user.id), eq(eventMembers.status, 'active')),
         })
       : undefined;
     if (user && member) {
-      if (member.role === 'photographer') throw new ConflictException(`${user.name} is already a photographer`);
       if (member.role === 'host') throw new BadRequestException(`${user.name} is a host of this event`);
+      if (role === 'member') throw new ConflictException(`${user.name} is already in this event`);
+      if (member.role === 'photographer') throw new ConflictException(`${user.name} is already a photographer`);
       return { status: 'joined', member: await this.setMemberRole(eventId, hostId, user.id, { role: 'photographer' }) };
     }
 
-    if ((await this.slotsUsed(eventId)) >= limitsOf(event).photographers) this.slotsFull(event);
+    if (role === 'photographer' && (await this.slotsUsed(eventId)) >= limitsOf(event).photographers) this.slotsFull(event);
     try {
       const [row] = await this.db
         .insert(photographerInvites)
-        .values({ eventId, name: input.name, email: input.email, invitedBy: hostId })
+        .values({ eventId, name: input.name, email: input.email, invitedBy: hostId, role })
         .returning();
-      const sent = await this.sendInviteMail(event, host?.name ?? 'Your host', row);
+      const hostName = host?.name ?? 'Your host';
+      // Already on Klickers with that email: it shows in their notifications (and on their phone) now.
+      if (user) await this.notifications.notify([user.id], this.inviteNotice({ id: row.id, role, eventId }, hostName, event.name));
+      const sent = await this.sendInviteMail(event, hostName, row);
       if (!sent) return { status: 'invited', invite: this.toInvite(row) };
       const [emailed] = await this.db.update(photographerInvites).set({ emailedAt: new Date() }).where(eq(photographerInvites.id, row.id)).returning();
       return { status: 'invited', invite: this.toInvite(emailed) };
@@ -872,10 +1011,11 @@ export class EventsService {
     if (updated.length === 0) throw new NotFoundException('Invite not found');
   }
 
-  private sendInviteMail(event: EventRow, hostName: string, invite: { email: string; name: string }) {
+  private sendInviteMail(event: EventRow, hostName: string, invite: { email: string; name: string; role: InviteRole }) {
     return this.mail.photographerInvite({
       to: invite.email,
       name: invite.name,
+      role: invite.role,
       hostName,
       eventName: event.name,
       eventKind: event.type === 'wedding' ? 'the wedding of' : '',
@@ -906,24 +1046,25 @@ export class EventsService {
 
   /** Invites to photograph other people's events, for this person's email, still open. */
   async myInvites(userId: string): Promise<MyPhotographerInvite[]> {
-    const me = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
-    if (!me?.email) return [];
+    const emails = await this.emailsOf(userId);
+    if (!emails.length) return [];
     const rows = await this.db
       .select({ invite: photographerInvites, event: events, hostName: users.name })
       .from(photographerInvites)
       .innerJoin(events, eq(events.id, photographerInvites.eventId))
       .innerJoin(users, eq(users.id, photographerInvites.invitedBy))
-      .where(and(eq(photographerInvites.email, me.email), isNull(photographerInvites.acceptedAt), isNull(photographerInvites.cancelledAt), isNull(events.deletedAt)))
+      .where(and(inArray(photographerInvites.email, emails), isNull(photographerInvites.acceptedAt), isNull(photographerInvites.cancelledAt), isNull(events.deletedAt)))
       .orderBy(desc(photographerInvites.createdAt));
     const out: MyPhotographerInvite[] = [];
     for (const { invite, event, hostName } of rows) {
-      // Already photographing (or hosting) it: nothing to accept.
+      // Already photographing (or hosting) it, or already in it for a guest invite: nothing to accept.
       const member = await this.db.query.eventMembers.findFirst({
-        where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active')),
+        where: and(eq(eventMembers.eventId, event.id), eq(eventMembers.userId, userId)),
       });
-      if (member && member.role !== 'member') continue;
       if (member?.banned) continue;
-      out.push({ id: invite.id, eventId: event.id, hostName, invitedAt: invite.createdAt.toISOString(), event: await this.identity(event) });
+      if (member?.status === 'active' && (member.role !== 'member' || invite.role === 'member')) continue;
+      if (out.some((o) => o.eventId === event.id)) continue;
+      out.push({ id: invite.id, role: invite.role, eventId: event.id, hostName, invitedAt: invite.createdAt.toISOString(), event: await this.identity(event) });
     }
     return out;
   }
@@ -941,8 +1082,18 @@ export class EventsService {
   async declineMyInvite(userId: string, inviteId: string): Promise<void> {
     const invite = (await this.myInvites(userId)).find((i) => i.id === inviteId);
     if (!invite) throw new NotFoundException('That invite was cancelled or has already been used');
-    await this.db.update(photographerInvites).set({ cancelledAt: new Date() }).where(eq(photographerInvites.id, inviteId));
+    const [row] = await this.db.update(photographerInvites).set({ cancelledAt: new Date() }).where(eq(photographerInvites.id, inviteId)).returning();
     await this.realtime.touch(invite.eventId, 'rev');
+    if (row) {
+      await this.notifications.notify([row.invitedBy], {
+        kind: 'invite_answered',
+        title: `${await this.nameOf(userId)} declined your invite`,
+        body: row.role === 'photographer' ? `They won’t be photographing ${invite.event.name}. The photographer slot is free again.` : `They won’t be joining ${invite.event.name}.`,
+        eventId: invite.eventId,
+        action: { type: 'people', eventId: invite.eventId },
+        dedupeKey: `invite_declined:${row.id}`,
+      });
+    }
   }
 
   /**
@@ -1013,29 +1164,99 @@ export class EventsService {
     return this.changePlan(input.eventId, userId, { plan: unused.plan, transactionId: unused.transactionId }, false);
   }
 
-  /** On joining: an open invite for this person's email makes them the photographer. */
-  private async claimInvite(eventId: string, userId: string) {
-    const user = await this.db.query.users.findFirst({ where: eq(users.id, userId) });
-    if (!user?.email) return;
-    const [invite] = await this.db
-      .select({ id: photographerInvites.id })
-      .from(photographerInvites)
-      .where(and(this.openInvites(eventId), eq(photographerInvites.email, user.email)))
-      .limit(1);
-    if (!invite) return;
-    // The invite already holds the slot, so no limit check here. Hosts stay hosts.
-    await this.db
-      .update(eventMembers)
-      .set({ role: 'photographer' })
-      .where(and(eq(eventMembers.eventId, eventId), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active'), eq(eventMembers.role, 'member')));
-    await this.closeInvite(eventId, user.email, userId);
+  /**
+   * Purchases → one payment: what it bought, for which event, and whether it's in place. The
+   * words are made here, so they can change without an app update.
+   */
+  async purchaseDetail(userId: string, transactionId: string): Promise<PurchaseDetail> {
+    const row = await this.db.query.eventPurchases.findFirst({ where: and(eq(eventPurchases.transactionId, transactionId), eq(eventPurchases.userId, userId)) });
+    if (!row) {
+      const unused = (await this.myPurchases(userId)).unused.find((p) => p.transactionId === transactionId);
+      if (!unused) throw new NotFoundException('We couldn’t find that payment');
+      return {
+        transactionId,
+        title: moveName(unused.from, unused.plan),
+        priceInr: unused.priceInr,
+        sandbox: unused.sandbox,
+        status: { tone: 'notice', text: 'Paid, not used yet: it didn’t reach an event. Put it on one below.' },
+        rows: paymentRows(unused, 'Not used yet'),
+        eventId: null,
+        unused,
+        restoreHint: 'Restore checks your payments with the App Store again. You’re never charged twice.',
+      };
+    }
+    const event = await this.db.query.events.findFirst({ where: eq(events.id, row.eventId) });
+    const move = upgradeFromProductId(row.productId) ?? { from: 'free' as PlanId, to: row.plan };
+    const live = event && !event.deletedAt ? event : null;
+    const behind = live && PLAN_IDS.indexOf(live.plan) < PLAN_IDS.indexOf(row.plan);
+    const record = { from: move.from, plan: row.plan, priceInr: upgradePriceInr(move.from, row.plan), purchasedAt: row.purchasedAt.toISOString(), store: row.store, sandbox: row.sandbox, transactionId };
+    return {
+      transactionId,
+      title: moveName(move.from, row.plan),
+      priceInr: record.priceInr,
+      sandbox: row.sandbox,
+      status: !live
+        ? { tone: 'danger', text: 'The event this paid for has been deleted. Write to us if you need help with it.' }
+        : behind
+          ? { tone: 'notice', text: `${live.name} isn’t on ${PLANS[row.plan].name} right now. Tap Restore this purchase to put it back.` }
+          : { tone: 'ok', text: `In place: ${live.name} is on ${PLANS[live.plan].name}.` },
+      rows: paymentRows(record, live?.name ?? 'A deleted event'),
+      eventId: live?.id ?? null,
+      unused: null,
+      restoreHint: 'Restore checks this payment with the App Store and puts its package back on the event if anything’s missing. You’re never charged again.',
+    };
   }
 
-  private async closeInvite(eventId: string, email: string, userId: string) {
+  /** Restore this purchase: checks it with the payment service and puts its package back if the event lost it. */
+  async restorePurchase(userId: string, transactionId: string): Promise<RestorePurchaseResult> {
+    const row = await this.db.query.eventPurchases.findFirst({ where: and(eq(eventPurchases.transactionId, transactionId), eq(eventPurchases.userId, userId)) });
+    if (!row) {
+      const detail = await this.purchaseDetail(userId, transactionId);
+      return { message: 'This payment is safe, but it hasn’t reached an event yet. Pick the event to put it on.', detail };
+    }
+    let confirmed: boolean | null = null;
+    try {
+      confirmed = Boolean(await this.revenueCat.findPurchase(userId, row.productId, transactionId));
+    } catch {
+      confirmed = null;
+    }
+    const event = await this.db.query.events.findFirst({ where: eq(events.id, row.eventId) });
+    let message: string;
+    if (!event || event.deletedAt) {
+      message = 'The event this paid for was deleted, so there’s nothing to put it back on. Write to us and we’ll help.';
+    } else if (confirmed === false) {
+      message = 'The App Store no longer lists this payment (it may have been refunded). Write to us if that’s not right.';
+    } else if (PLAN_IDS.indexOf(event.plan) < PLAN_IDS.indexOf(row.plan)) {
+      await this.db.update(events).set({ plan: row.plan }).where(eq(events.id, event.id));
+      await this.realtime.touch(event.id, 'rev');
+      message = `Restored: ${event.name} is back on ${PLANS[row.plan].name}.`;
+    } else {
+      message = confirmed === null ? `${event.name} is on ${PLANS[event.plan].name}, as paid. (The App Store didn’t answer just now; nothing needed it.)` : `All good: the App Store confirms this payment, and ${event.name} is on ${PLANS[event.plan].name}.`;
+    }
+    return { message, detail: await this.purchaseDetail(userId, transactionId) };
+  }
+
+  /** On joining: an open invite for this person's email makes them the photographer. */
+  private async claimInvite(eventId: string, userId: string) {
+    const invite = await this.openInviteFor(eventId, userId);
+    if (!invite) return null;
+    // The invite already holds the slot, so no limit check here. Hosts stay hosts.
+    if (invite.role === 'photographer') {
+      await this.db
+        .update(eventMembers)
+        .set({ role: 'photographer' })
+        .where(and(eq(eventMembers.eventId, eventId), eq(eventMembers.userId, userId), eq(eventMembers.status, 'active'), eq(eventMembers.role, 'member')));
+    }
+    await this.closeInvite(eventId, await this.emailsOf(userId), userId);
+    return invite;
+  }
+
+  private async closeInvite(eventId: string, emails: string[], userId: string) {
+    if (!emails.length) return;
     await this.db
       .update(photographerInvites)
       .set({ acceptedBy: userId, acceptedAt: new Date() })
-      .where(and(this.openInvites(eventId), eq(photographerInvites.email, email)));
+      .where(and(this.openInvites(eventId), inArray(photographerInvites.email, emails)));
   }
 
   /**
@@ -1401,4 +1622,24 @@ export class EventsService {
     const recentlyDeclined = last?.status === 'declined' && last.decidedAt && Date.now() - last.decidedAt.getTime() < REFILL_RETRY_AFTER_MS;
     return { refillStatus: last?.status === 'pending' ? ('pending' as const) : recentlyDeclined ? ('declined' as const) : null, pendingRefillCount: 0 };
   }
+}
+
+/** "Celebration", or "Party → Celebration" for an upgrade. */
+function moveName(from: PlanId, plan: PlanId) {
+  return from === 'free' ? PLANS[plan].name : `${PLANS[from].name} → ${PLANS[plan].name}`;
+}
+
+const STORES: Record<string, string> = { app_store: 'App Store', mac_app_store: 'Mac App Store', play_store: 'Google Play', stripe: 'Card', promotional: 'Given by Klickers' };
+
+/** The label/value rows on a payment's page. */
+function paymentRows(p: { from: PlanId; plan: PlanId; priceInr: number; purchasedAt: string; store: string; sandbox: boolean; transactionId: string }, event: string) {
+  const when = new Date(p.purchasedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  return [
+    { label: 'Package', value: moveName(p.from, p.plan) },
+    { label: 'Event', value: event },
+    { label: 'Amount', value: `₹${p.priceInr.toLocaleString('en-IN')}${p.sandbox ? ' (test payment, nobody was charged)' : ''}` },
+    { label: 'Paid on', value: when },
+    { label: 'Paid with', value: STORES[p.store.toLowerCase()] ?? p.store },
+    { label: 'Payment id', value: p.transactionId },
+  ];
 }

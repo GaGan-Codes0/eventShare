@@ -103,7 +103,7 @@ export default function SignIn() {
       setCurrentEvent(null);
       await setSession(session);
       // Apple's "Hide my email", or no name: offer the profile screen once (skippable) before opening the app.
-      router.replace(session.user.needsProfile ? { pathname: '/edit-profile', params: { first: '1' } } : '/');
+      router.replace(session.user.needsProfile || session.user.needsEmail ? { pathname: '/edit-profile', params: { first: '1' } } : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {

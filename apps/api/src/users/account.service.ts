@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { DB, type Db } from '../db/db.module.js';
-import { eventArchives, eventJoinRequests, eventMembers, events, eventTurnedAway, faceProfiles, photoFaces, photoLikes, photoReports, photos, userBlocks, users } from '../db/schema.js';
+import { eventArchives, eventJoinRequests, eventMembers, events, eventTurnedAway, faceProfiles, notifications, photoFaces, photoLikes, photoReports, photos, pushTokens, userBlocks, users } from '../db/schema.js';
 import { StorageService } from '../storage/storage.service.js';
 
 /**
@@ -48,6 +48,8 @@ export class AccountService {
       await tx.delete(faceProfiles).where(eq(faceProfiles.userId, userId));
       await tx.delete(eventTurnedAway).where(eq(eventTurnedAway.userId, userId));
       await tx.delete(eventJoinRequests).where(eq(eventJoinRequests.userId, userId));
+      await tx.delete(notifications).where(eq(notifications.userId, userId));
+      await tx.delete(pushTokens).where(eq(pushTokens.userId, userId));
 
       let archiveKeys: string[] = [];
       if (hostedIds.length) {
@@ -65,7 +67,7 @@ export class AccountService {
       // Nothing personal stays; the row remains only so old references still point somewhere.
       await tx
         .update(users)
-        .set({ authId: `deleted_${userId}`, name: 'Deleted user', email: null, passwordHash: null, avatarUrl: null, deletedAt: now })
+        .set({ authId: `deleted_${userId}`, name: 'Deleted user', email: null, contactEmail: null, contactEmailVerifiedAt: null, pendingEmail: null, pendingEmailCodeHash: null, passwordHash: null, avatarUrl: null, deletedAt: now })
         .where(eq(users.id, userId));
 
       return [

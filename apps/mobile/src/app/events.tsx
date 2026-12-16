@@ -1,6 +1,6 @@
 import type { EventSummary } from '@eventshare/shared';
 import { router } from 'expo-router';
-import { ArrowRight, CalendarDays, CloudOff, Download, Palette, Plus, QrCode, ScanLine, type LucideIcon } from 'lucide-react-native';
+import { ArrowRight, Bell, CalendarDays, CloudOff, Download, Palette, Plus, QrCode, ScanLine, type LucideIcon } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,7 +15,8 @@ import { EventRow } from '@/features/home/event-row';
 import { InviteCards } from '@/features/home/invite-cards';
 import { BigActionCard, JoinCards } from '@/features/home/join-cards';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
-import { useEvents, useEventsReady, useMe } from '@/services/api/hooks';
+import { EmailNudge } from '@/features/home/email-nudge';
+import { useEvents, useEventsReady, useMe, useNotifications } from '@/services/api/hooks';
 import { setShellTab, useShellTab, type ShellTab } from '@/store/shell';
 import { makeStyles, themeFor, ThemeProvider, useTheme } from '@/theme';
 
@@ -28,6 +29,7 @@ export default function Home() {
   const me = useMe();
   const tab = useShellTab();
   const events = useEvents();
+  const unread = useNotifications().data?.unread ?? 0;
   const pull = usePullToRefresh(() => [events.refetch()]);
   const list = useMemo(() => byWhen(events.data ?? []), [events.data]);
   useEventsReady(list);
@@ -40,9 +42,24 @@ export default function Home() {
       <FocusStatusBar style="dark" />
       <Header
         right={
-          <Pressable accessibilityLabel="Your profile" hitSlop={8} onPress={() => router.push('/account')}>
-            <Avatar name={me.data?.name ?? ''} uri={me.data?.avatarUrl} />
-          </Pressable>
+          <View style={styles.headerRight}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={unread ? `Notifications, ${unread} new` : 'Notifications'}
+              hitSlop={8}
+              onPress={() => router.push('/notifications')}
+              style={styles.bell}>
+              <Bell size={22} color={styles.bellIcon.color} />
+              {unread > 0 && (
+                <View style={styles.bellBadge}>
+                  <Text style={styles.bellBadgeText}>{unread > 9 ? '9+' : unread}</Text>
+                </View>
+              )}
+            </Pressable>
+            <Pressable accessibilityLabel="Your profile" hitSlop={8} onPress={() => router.push('/account')}>
+              <Avatar name={me.data?.name ?? ''} uri={me.data?.avatarUrl} />
+            </Pressable>
+          </View>
         }
       />
       {events.isError && (
@@ -56,6 +73,7 @@ export default function Home() {
         {tab === 'join' && (
           <>
             <Intro eyebrow={`Hi ${me.data?.name.split(' ')[0] ?? 'there'}`} lead="Join an" emphasis="event." line="Your host shared a QR code or a 6-digit code. Either one gets you in." />
+            {me.data?.needsEmail && <EmailNudge />}
             <InviteCards />
             <JoinCards />
             {/* Right under joining, so it's never below the fold. */}
@@ -236,6 +254,11 @@ const SUBTLE = '#9A9D8A';
 
 const useStyles = makeStyles(({ colors, fonts }) => ({
   screen: { flex: 1, backgroundColor: colors.paper },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  bell: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  bellIcon: { color: colors.ink },
+  bellBadge: { position: 'absolute', top: 1, right: 0, minWidth: 18, height: 18, paddingHorizontal: 4, borderRadius: 9, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: colors.paper },
+  bellBadgeText: { fontFamily: fonts.sansSemiBold, fontSize: 10, lineHeight: 12, color: colors.white },
   body: { paddingHorizontal: screenPadding, paddingTop: 14, paddingBottom: 28, gap: 14, flexGrow: 1 },
   intro: { gap: 6, marginBottom: space.xs },
   introLine: { fontSize: 13.5, lineHeight: 19 },

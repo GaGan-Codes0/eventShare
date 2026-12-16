@@ -16,6 +16,10 @@ import { HealthController } from './health.controller.js';
 import { LegalController } from './legal/legal.controller.js';
 import { SiteController } from './site/site.controller.js';
 import { MailService } from './mail/mail.service.js';
+import { NotificationsController } from './notifications/notifications.controller.js';
+import { NotificationsService } from './notifications/notifications.service.js';
+import { PushService } from './notifications/push.service.js';
+import { RemindersService } from './notifications/reminders.service.js';
 import { PhotosController } from './photos/photos.controller.js';
 import { ArchiveService } from './photos/archive.service.js';
 import { PhotosService } from './photos/photos.service.js';
@@ -52,7 +56,7 @@ function accountTracker(req: Record<string, any>): string {
       errorMessage: 'Too many tries. Please wait a few minutes and try again.',
     }),
   ],
-  controllers: [HealthController, LegalController, SiteController, AuthController, UsersController, EventsController, PhotosController, FacesController, RefillsController],
+  controllers: [HealthController, LegalController, SiteController, AuthController, UsersController, EventsController, PhotosController, FacesController, RefillsController, NotificationsController],
   providers: [
     AuthService,
     AuthGuard,
@@ -66,6 +70,9 @@ function accountTracker(req: Record<string, any>): string {
     ArchiveService,
     StorageService,
     MailService,
+    NotificationsService,
+    PushService,
+    RemindersService,
     FacesService,
     RedisService,
     QueueService,

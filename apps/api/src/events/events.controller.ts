@@ -186,6 +186,18 @@ export class EventsController {
     return this.events.applyPurchase(user.id, body);
   }
 
+  /** Purchases → one payment, with its status in words. */
+  @Get('me/purchases/:transactionId')
+  purchase(@CurrentUser() user: AuthUser, @Param('transactionId') transactionId: string) {
+    return this.events.purchaseDetail(user.id, transactionId.slice(0, 200));
+  }
+
+  /** Restore this purchase: re-checked with the App Store, and its package put back if it went missing. */
+  @Post('me/purchases/:transactionId/restore')
+  restorePurchase(@CurrentUser() user: AuthUser, @Param('transactionId') transactionId: string) {
+    return this.events.restorePurchase(user.id, transactionId.slice(0, 200));
+  }
+
   @Delete('events/:id/photographer-invites/:inviteId')
   @HttpCode(204)
   cancelPhotographerInvite(

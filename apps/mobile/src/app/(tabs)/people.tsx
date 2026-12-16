@@ -57,6 +57,8 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const refills = useRefillRequests(event.id);
   const decide = useDecideRefill(event.id);
   const [picking, setPicking] = useState(false);
+  /** Inviting a guest by email (not a photographer: no slot, and they come in as a guest). */
+  const [guestForm, setGuestForm] = useState<{ name: string; email: string } | null>(null);
   const [menuFor, setMenuFor] = useState<Member | null>(null);
   /** The remove sheet: who, why (and the host's own words for "other"), ban or not, and their photos. */
   const [removing, setRemoving] = useState<Member | null>(null);
@@ -72,8 +74,10 @@ function PeopleBody({ event }: { event: EventDetail }) {
   const shooters = list.filter((m) => m.role === 'photographer');
   const guests = list.filter((m) => m.role === 'member');
   const pending = invites.data ?? [];
-  // An open invite holds its slot until it's taken up or cancelled.
-  const taken = shooters.length + pending.length;
+  const pendingShooters = pending.filter((i) => i.role !== 'member');
+  const pendingGuests = pending.filter((i) => i.role === 'member');
+  // An open photographer invite holds its slot until it's taken up or cancelled.
+  const taken = shooters.length + pendingShooters.length;
   const plan = planOf(event);
   const slots = plan.photographers;
   const pool = plan.photographerPhotos.toLocaleString('en-IN');
@@ -121,6 +125,18 @@ function PeopleBody({ event }: { event: EventDetail }) {
     });
   }
 
+  function sendGuestInvite() {
+    const parsed = invitePhotographerSchema.safeParse({ ...guestForm, role: 'member' });
+    if (!parsed.success) return toast('Add a name and a valid email');
+    invite.mutate(parsed.data, {
+      onSuccess: (res) => {
+        setGuestForm(null);
+        if (res.status === 'invited') toast(res.invite.emailed ? `Invite sent to ${res.invite.email}` : `${res.invite.name.split(' ')[0]} is invited, but the email didn't go out. Share the event code with them.`);
+      },
+      onError: (e) => Alert.alert("Couldn't invite", e.message),
+    });
+  }
+
   function sendAgain(i: PhotographerInvite) {
     resend.mutate(i.id, {
       onSuccess: () => toast(`Invite sent to ${i.email}`),
@@ -132,12 +148,15 @@ function PeopleBody({ event }: { event: EventDetail }) {
   function shareCode(i: PhotographerInvite) {
     const first = i.name.split(' ')[0] || i.name;
     void Share.share({
-      message: `Hi ${first}, you're the photographer for ${event.name} on Klickers. Sign in with ${i.email}, then open this link or enter the code ${formatCode(event.joinCode)}:\n${joinLink(event)}`,
+      message:
+        i.role === 'member'
+          ? `Hi ${first}, join ${event.name} on Klickers: open this link or enter the code ${formatCode(event.joinCode)}:\n${joinLink(event)}`
+          : `Hi ${first}, you're the photographer for ${event.name} on Klickers. Sign in with ${i.email}, then open this link or enter the code ${formatCode(event.joinCode)}:\n${joinLink(event)}`,
     });
   }
 
   function confirmCancel(i: PhotographerInvite) {
-    Alert.alert(`Cancel ${i.name}'s invite?`, 'Their photographer slot frees up. If they join later, they come in as a guest.', [
+    Alert.alert(`Cancel ${i.name}'s invite?`, i.role === 'member' ? 'The invite goes away from their app. They can still join with the code.' : 'Their photographer slot frees up. If they join later, they come in as a guest.', [
       { text: 'Keep', style: 'cancel' },
       {
         text: 'Cancel invite',
@@ -346,7 +365,7 @@ function PeopleBody({ event }: { event: EventDetail }) {
           </View>
         ))}
 
-        {pending.map((i) => (
+        {pendingShooters.map((i) => (
           <View key={i.id} style={styles.card}>
             <View style={styles.cardTop}>
               <Initials name={i.name} badge />
@@ -440,13 +459,41 @@ function PeopleBody({ event }: { event: EventDetail }) {
 
         <View style={styles.guestHead}>
           <Text variant="eyebrow">Guests · {guests.length}</Text>
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push('/invite')} style={styles.row}>
-            <UserPlus size={15} color={colors.primaryText} />
-            <Text variant="label" style={{ color: colors.primaryText }}>
-              Invite
-            </Text>
-          </Pressable>
+          <View style={styles.headActions}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Invite a guest by email" hitSlop={8} onPress={() => setGuestForm({ name: '', email: '' })} style={styles.row}>
+              <Mail size={15} color={colors.primaryText} />
+              <Text variant="label" style={{ color: colors.primaryText }}>
+                By email
+              </Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push('/invite')} style={styles.row}>
+              <UserPlus size={15} color={colors.primaryText} />
+              <Text variant="label" style={{ color: colors.primaryText }}>
+                Invite
+              </Text>
+            </Pressable>
+          </View>
         </View>
+        {/* Guests invited by email who haven't joined yet. */}
+        {pendingGuests.map((i) => (
+          <View key={i.id} style={styles.guest}>
+            <Initials name={i.name} />
+            <View style={[styles.flex, styles.guestText]}>
+              <Text variant="bodyStrong" numberOfLines={1}>
+                {i.name}
+              </Text>
+              <Text variant="caption" color={i.emailed ? 'muted' : 'danger'} numberOfLines={1}>
+                {i.emailed ? `Invited · ${i.email}` : `Email not sent · ${i.email}`}
+              </Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Send ${i.name}'s invite email again`} hitSlop={6} disabled={resend.isPending} onPress={() => sendAgain(i)} style={styles.more}>
+              <Mail size={18} color={colors.muted} />
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Cancel ${i.name}'s invite`} hitSlop={6} onPress={() => confirmCancel(i)} style={styles.more}>
+              <X size={18} color={colors.muted} />
+            </Pressable>
+          </View>
+        ))}
         {members.isPending ? (
           <LoadingState />
         ) : guests.length === 0 ? (
@@ -519,6 +566,22 @@ function PeopleBody({ event }: { event: EventDetail }) {
               </Pressable>
             ))
         )}
+      </Sheet>
+
+      <Sheet visible={Boolean(guestForm)} onClose={() => setGuestForm(null)}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close" hitSlop={8} onPress={() => setGuestForm(null)} style={styles.close}>
+          <X size={16} color={colors.ink} />
+        </Pressable>
+        <Text variant="eyebrow">Invite a guest</Text>
+        <Text variant="h2">
+          Who’s <Text variant="h2" emphasis>coming?</Text>
+        </Text>
+        <Text variant="caption" color="muted">
+          We email them the invite, and it waits in their Klickers app with Accept. They skip the approval queue.
+        </Text>
+        <Field value={guestForm?.name ?? ''} placeholder="Name" onChange={(name) => setGuestForm((f) => ({ email: f?.email ?? '', name }))} />
+        <Field value={guestForm?.email ?? ''} placeholder="Email" email onChange={(email) => setGuestForm((f) => ({ name: f?.name ?? '', email }))} />
+        <Button label="Send invite" leadingIcon={Mail} fullWidth loading={invite.isPending} onPress={sendGuestInvite} />
       </Sheet>
 
       <Sheet visible={Boolean(menuFor)} onClose={() => setMenuFor(null)}>
@@ -752,6 +815,7 @@ const useStyles = makeStyles(({ colors }) => ({
   refillGive: { flex: 1, height: 40, borderRadius: radius.md, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
   refillNo: { flex: 1, height: 40, borderRadius: radius.md, backgroundColor: colors.field, alignItems: 'center', justifyContent: 'center' },
   guestHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.lg },
+  headActions: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
   guest: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm + 3, borderBottomWidth: 0.5, borderBottomColor: colors.line },
   guestText: { gap: space.xs },
   miniTrack: { width: 56, height: 4, borderRadius: 2, backgroundColor: colors.field, overflow: 'hidden' },

@@ -71,6 +71,18 @@ const envSchema = z
     REVENUECAT_API_URL: z.url().default('https://api.revenuecat.com'),
     /** Resend (resend.com) sends the photographer invite emails. Without a key, invites still work but no email goes out. */
     RESEND_API_KEY: z.string().optional(),
+    /**
+     * Push notifications on iPhone (Apple Push Notification service). An APNs key from
+     * developer.apple.com → Keys (with "Apple Push Notifications service" ticked): the .p8 file's
+     * contents (PEM, or base64 on one line), its Key ID, and the team ID. Unset: no push; the
+     * in-app notifications list still fills up.
+     */
+    APNS_KEY: z
+      .string()
+      .optional()
+      .transform((v) => (v && !v.includes('BEGIN') ? Buffer.from(v, 'base64').toString('utf8') : v?.replace(/\\n/g, '\n'))),
+    APNS_KEY_ID: z.string().optional(),
+    APNS_TEAM_ID: z.string().optional(),
     /** Who the emails come from: an address on a domain verified in Resend, e.g. `Klickers <invites@klyra.in>`. */
     MAIL_FROM: z.string().default('Klickers <onboarding@resend.dev>'),
   })

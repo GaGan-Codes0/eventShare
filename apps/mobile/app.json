@@ -213,6 +213,12 @@
         {
           "microphonePermission": "Klickers uses the microphone for voice notes and the sound of your videos at the events you join."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "enableBackgroundRemoteNotifications": false
+        }
       ]
     ],
     "experiments": {
@@ -222,6 +228,23 @@
     "platforms": [
       "ios",
       "android"
-    ]
+    ],
+    "owner": "klyra-innovations",
+    "extra": {
+      "eas": {
+        "projectId": "02fa41f4-65d8-469c-947a-69e232d67939"
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/02fa41f4-65d8-469c-947a-69e232d67939",
+      "requestHeaders": {
+        "expo-channel-name": "production"
+      },
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

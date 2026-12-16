@@ -46,6 +46,11 @@ export type User = {
   emailHidden: boolean;
   /** No name or reachable email yet: the app offers the profile screen once after sign-in (skippable). */
   needsProfile: boolean;
+  /**
+   * No confirmed email we can reach them at (Apple's "Hide my email", or none): invites sent to
+   * their real address can't find them. The app keeps asking (never forces it: Apple's rule).
+   */
+  needsEmail: boolean;
   /** Colours of their own they've used on their events, newest first (for their other events). */
   savedColors: SavedColors[];
 };
@@ -62,6 +67,12 @@ export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export const PASSWORD_MIN_LENGTH = 8;
 
 const email = z.string().trim().toLowerCase().pipe(z.email('Enter a valid email'));
+
+/** Adding an email to a profile: we send a 6-digit code to it, and it's saved once the code comes back. */
+export const emailCodeSchema = z.object({ email });
+export type EmailCodeInput = z.infer<typeof emailCodeSchema>;
+export const verifyEmailSchema = z.object({ email, code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') });
+export type VerifyEmailInput = z.infer<typeof verifyEmailSchema>;
 
 export const signupSchema = z.object({
   name: z.string().trim().min(1, 'Enter your name').max(80),
@@ -359,6 +370,25 @@ export type UnusedPurchase = Omit<PurchaseRecord, 'eventId' | 'eventName'> & { e
 
 /** Account → Purchases. `storeChecked` is false when the payment service couldn't be reached (applied ones still show). */
 export type PurchasesOverview = { applied: PurchaseRecord[]; unused: UnusedPurchase[]; storeChecked: boolean };
+
+/**
+ * Purchases → one payment. Its wording comes from the server (so it can change without an app
+ * update): a status line and label/value rows. `unused` is set when it never reached an event.
+ */
+export type PurchaseDetail = {
+  transactionId: string;
+  title: string;
+  priceInr: number;
+  sandbox: boolean;
+  status: { tone: 'ok' | 'notice' | 'danger'; text: string };
+  rows: { label: string; value: string }[];
+  eventId: string | null;
+  unused: UnusedPurchase | null;
+  /** Under Restore: what restoring this payment does. */
+  restoreHint: string;
+};
+/** Restoring one payment: what happened, in words, and the payment now. */
+export type RestorePurchaseResult = { message: string; detail: PurchaseDetail };
 
 export const applyPurchaseSchema = z.object({ transactionId: z.string().trim().min(1).max(200), eventId: z.uuid() });
 export type ApplyPurchaseInput = z.infer<typeof applyPurchaseSchema>;
@@ -701,9 +731,14 @@ export type RemoveMemberData = z.output<typeof removeMemberSchema>;
  * Host invites someone by email to be a designated photographer. The invite takes a slot at
  * once; when that email joins the event, they become the photographer.
  */
+export const INVITE_ROLES = ['photographer', 'member'] as const;
+/** What an email invite makes them: the photographer, or a guest ('member'). */
+export type InviteRole = (typeof INVITE_ROLES)[number];
+
 export const invitePhotographerSchema = z.object({
   name: text(80).min(1, 'Add their name'),
   email: z.string().trim().toLowerCase().pipe(z.email('Add a valid email')),
+  role: z.enum(INVITE_ROLES).default('photographer'),
 });
 export type InvitePhotographerInput = z.input<typeof invitePhotographerSchema>;
 export type InvitePhotographerData = z.output<typeof invitePhotographerSchema>;
@@ -713,6 +748,7 @@ export type PhotographerInvite = {
   id: string;
   name: string;
   email: string;
+  role: InviteRole;
   invitedAt: string;
   /** The invite email went out ("Invite sent"); false when it couldn't (the host shares the code instead). */
   emailed: boolean;
@@ -721,6 +757,7 @@ export type PhotographerInvite = {
 /** An invite to photograph someone's event, waiting on your home screen to accept. */
 export type MyPhotographerInvite = {
   id: string;
+  role: InviteRole;
   eventId: string;
   hostName: string;
   invitedAt: string;
@@ -1122,3 +1159,41 @@ export type FaceProfileInput = z.infer<typeof faceProfileSchema>;
 
 /** A photo still waiting for its faces to be looked for (the host's or an opted-in guest's phone does older ones). */
 export type PendingFaceScan = { id: string; url: string };
+
+// ---------- notifications ----------
+
+/**
+ * Where tapping a notification goes. Kept to a few kinds the app knows; the words are the server's,
+ * so new reminders and messages need only a server update.
+ */
+export type NotificationAction =
+  | { type: 'event'; eventId: string; as: 'host' | 'member' }
+  | { type: 'people'; eventId: string }
+  | { type: 'invites' }
+  | { type: 'purchases' }
+  | { type: 'profile' }
+  | { type: 'none' };
+
+export type AppNotification = {
+  id: string;
+  /** e.g. joined, join_request, invite, invite_answered, starts_tomorrow, starts_today, closing, ended. */
+  kind: string;
+  title: string;
+  body: string;
+  createdAt: string;
+  read: boolean;
+  eventId: string | null;
+  action: NotificationAction;
+};
+export type NotificationsPage = { items: AppNotification[]; unread: number };
+
+export const markNotificationsReadSchema = z.object({ ids: z.array(z.uuid()).max(200).optional() });
+export type MarkNotificationsReadInput = z.infer<typeof markNotificationsReadSchema>;
+
+/** This phone's push address. `sandbox`: a development build (Apple's test push service). */
+export const pushTokenSchema = z.object({
+  token: z.string().trim().min(10).max(400),
+  platform: z.enum(['ios', 'android']),
+  sandbox: z.boolean(),
+});
+export type PushTokenInput = z.infer<typeof pushTokenSchema>;

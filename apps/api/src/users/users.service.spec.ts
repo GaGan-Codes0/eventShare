@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import type { Env } from '../config/env.js';
 import type { Db } from '../db/db.module.js';
+import type { MailService } from '../mail/mail.service.js';
 import type { users } from '../db/schema.js';
 import { isHiddenEmail, UNNAMED, UsersService } from './users.service.js';
 
@@ -11,6 +13,11 @@ const row = (over: Partial<Row>): Row => ({
   name: 'Asha Rao',
   email: 'asha@example.com',
   contactEmail: null,
+  contactEmailVerifiedAt: null,
+  pendingEmail: null,
+  pendingEmailCodeHash: null,
+  pendingEmailSentAt: null,
+  pendingEmailAttempts: 0,
   passwordHash: null,
   sessionsValidAfter: null,
   avatarUrl: null,
@@ -21,7 +28,7 @@ const row = (over: Partial<Row>): Row => ({
 });
 
 describe('profile email', () => {
-  const service = new UsersService({} as Db);
+  const service = new UsersService({} as Db, {} as Env, {} as MailService);
   const relay = 'x7abc@privaterelay.appleid.com';
 
   it("treats Apple's hidden relay and a missing email as hidden", () => {

@@ -1,5 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Put, UseGuards } from '@nestjs/common';
-import { updateProfileSchema, type UpdateProfileInput } from '@eventshare/shared';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { emailCodeSchema, updateProfileSchema, verifyEmailSchema, type EmailCodeInput, type UpdateProfileInput, type VerifyEmailInput } from '@eventshare/shared';
 
 import { AuthGuard, CurrentUser, type AuthUser } from '../auth/auth.guard.js';
 import { ZodPipe } from '../common/zod.pipe.js';
@@ -25,6 +25,19 @@ export class UsersController {
   @Patch()
   update(@CurrentUser() user: AuthUser, @Body(new ZodPipe(updateProfileSchema)) body: UpdateProfileInput) {
     return this.users.updateProfile(user.id, body);
+  }
+
+  /** Adding an email: a 6-digit code goes to it. */
+  @Post('email/code')
+  @HttpCode(204)
+  async emailCode(@CurrentUser() user: AuthUser, @Body(new ZodPipe(emailCodeSchema)) body: EmailCodeInput) {
+    await this.users.sendEmailCode(user.id, body);
+  }
+
+  /** The code back: the email is saved and confirmed. */
+  @Post('email/verify')
+  verifyEmail(@CurrentUser() user: AuthUser, @Body(new ZodPipe(verifyEmailSchema)) body: VerifyEmailInput) {
+    return this.users.verifyEmail(user.id, body);
   }
 
   /** People you blocked, newest first. */

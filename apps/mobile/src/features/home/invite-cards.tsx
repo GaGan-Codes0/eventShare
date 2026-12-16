@@ -34,6 +34,7 @@ function InviteCard({ invite }: { invite: MyPhotographerInvite }) {
   const answer = useAnswerMyInvite();
   const host = invite.hostName.split(' ')[0] || invite.hostName;
   const when = invite.event.startsAt ? longDates(invite.event) : null;
+  const guest = invite.role === 'member';
 
   // Awaited rather than mutate's callbacks: the card goes away as soon as the invite is used,
   // and callbacks tied to a card that's gone never run.
@@ -47,7 +48,10 @@ function InviteCard({ invite }: { invite: MyPhotographerInvite }) {
   }
 
   function decline() {
-    Alert.alert(`Not photographing ${invite.event.name}?`, `${host} gets the photographer slot back, and the invite goes away.`, [
+    Alert.alert(
+      guest ? `Not going to ${invite.event.name}?` : `Not photographing ${invite.event.name}?`,
+      guest ? `${host} is told, and the invite goes away.` : `${host} gets the photographer slot back, and the invite goes away.`,
+      [
       { text: 'Keep the invite', style: 'cancel' },
       {
         text: 'Decline invite',
@@ -58,15 +62,16 @@ function InviteCard({ invite }: { invite: MyPhotographerInvite }) {
             .then(() => toast('Invite declined'))
             .catch((e: Error) => Alert.alert('Couldn’t decline', e.message)),
       },
-    ]);
+      ],
+    );
   }
 
   return (
-    <View style={styles.card} accessibilityLabel={`${invite.hostName} invited you to photograph ${invite.event.name}`}>
+    <View style={styles.card} accessibilityLabel={`${invite.hostName} invited you to ${guest ? '' : 'photograph '}${invite.event.name}`}>
       <View style={styles.eyebrowRow}>
         <Aperture size={14} color={colors.primaryText} />
         <Text variant="eyebrow" style={{ color: colors.primaryText }}>
-          Photographer invite
+          {guest ? 'You’re invited' : 'Photographer invite'}
         </Text>
       </View>
       <View style={styles.top}>
@@ -76,12 +81,13 @@ function InviteCard({ invite }: { invite: MyPhotographerInvite }) {
             {invite.event.name}
           </Text>
           <Text variant="caption" color="muted" numberOfLines={2}>
-            {invite.hostName} asked you to photograph it{when ? ` · ${when}` : ''}
+            {invite.hostName} {guest ? 'invited you' : 'asked you to photograph it'}
+            {when ? ` · ${when}` : ''}
           </Text>
         </View>
       </View>
       <Text variant="caption" color="muted">
-        Your photos skip review, go live straight away and carry a Photographer badge.
+        {guest ? 'Join to take photos and see everyone else’s, all in one shared album.' : 'Your photos skip review, go live straight away and carry a Photographer badge.'}
       </Text>
       <View style={styles.actions}>
         <Button label="Accept" onPress={() => void accept()} loading={answer.isPending && answer.variables?.accept} disabled={answer.isPending} style={styles.flex} />

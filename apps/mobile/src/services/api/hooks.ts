@@ -10,6 +10,9 @@ import type {
   EventPreview,
   JoinRequest,
   MyPhotographerInvite,
+  NotificationsPage,
+  PurchaseDetail,
+  RestorePurchaseResult,
   PurchasesOverview,
   ApplyPurchaseInput,
   EventSummary,
@@ -50,6 +53,8 @@ export const keys = {
   blocks: ['me', 'blocks'] as const,
   myInvites: ['me', 'invites'] as const,
   purchases: ['me', 'purchases'] as const,
+  purchase: (id: string) => ['me', 'purchases', id] as const,
+  notifications: ['me', 'notifications'] as const,
 };
 
 /** No connection: what's on screen is the last we knew, and it's asked for again until it comes. */
@@ -89,6 +94,54 @@ export function useApplyPurchase() {
     onSuccess: (event) => {
       qc.setQueryData(keys.event(event.id), event);
       return Promise.all([qc.invalidateQueries({ queryKey: keys.purchases }), qc.invalidateQueries({ queryKey: keys.events })]);
+    },
+  });
+}
+
+/** Purchases → one payment: its details and status, worded by the server. */
+export function usePurchase(transactionId: string) {
+  return useQuery({ queryKey: keys.purchase(transactionId), queryFn: () => api<PurchaseDetail>(`/me/purchases/${encodeURIComponent(transactionId)}`), staleTime: 0 });
+}
+
+/** Restore this purchase: re-checked with the App Store, its package put back if it went missing. */
+export function useRestorePurchase(transactionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<RestorePurchaseResult>(`/me/purchases/${encodeURIComponent(transactionId)}/restore`, { method: 'POST' }),
+    onSuccess: (result) => {
+      qc.setQueryData(keys.purchase(transactionId), result.detail);
+      return Promise.all([qc.invalidateQueries({ queryKey: keys.purchases, exact: true }), qc.invalidateQueries({ queryKey: keys.events })]);
+    },
+  });
+}
+
+/** Notifications: who's joining, invites, date reminders. Checked every minute while the app is open. */
+export function useNotifications() {
+  return useQuery({ queryKey: keys.notifications, queryFn: () => api<NotificationsPage>('/me/notifications'), refetchInterval: 60_000 });
+}
+
+export function useMarkNotificationsRead() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids?: string[]) => api<void>('/me/notifications/read', { body: ids ? { ids } : {} }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.notifications }),
+  });
+}
+
+/** Adding an email: step 1 sends a code to it, step 2 confirms it. */
+export function useSendEmailCode() {
+  return useMutation({ mutationFn: (email: string) => api<void>('/me/email/code', { body: { email } }) });
+}
+
+export function useVerifyEmail() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { email: string; code: string }) => api<User>('/me/email/verify', { body: input }),
+    onSuccess: (user) => {
+      qc.setQueryData(keys.me, user);
+      // Invites sent to that email can find you now.
+      void qc.invalidateQueries({ queryKey: keys.myInvites });
+      void qc.invalidateQueries({ queryKey: keys.notifications });
     },
   });
 }

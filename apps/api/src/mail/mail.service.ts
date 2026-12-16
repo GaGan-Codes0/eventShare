@@ -21,6 +21,8 @@ export type PhotographerInviteMail = {
   /** The event's unguessable invite token: the link in the email uses it. */
   inviteToken?: string;
   dateLabel: string | null;
+  /** A photographer invite (the default) or a guest one. */
+  role?: 'photographer' | 'member';
 };
 
 /** Where reported photos go: the support inbox named in the terms. */
@@ -77,20 +79,24 @@ export class MailService {
     const link = m.inviteToken
       ? `https://klickers.app/j/${m.inviteToken}?code=${encodeURIComponent(m.joinCode)}`
       : `https://klickers.app/j/${encodeURIComponent(m.joinCode)}`;
-    const subject = `${m.hostName} invited you to shoot ${m.eventName}`;
+    const guest = m.role === 'member';
+    const what = `${m.eventKind ? `${m.eventKind} ` : ''}${m.eventName}${m.dateLabel ? ` (${m.dateLabel})` : ''}`;
+    const subject = guest ? `${m.hostName} invited you to ${m.eventName}` : `${m.hostName} invited you to shoot ${m.eventName}`;
     const text = [
       `Hi ${first},`,
       ``,
-      `${m.hostName} has made you a designated photographer for ${m.eventKind ? `${m.eventKind} ` : ''}${m.eventName}${m.dateLabel ? ` (${m.dateLabel})` : ''}.`,
-      `You can upload your full shoot, and your photos skip review and go live instantly, with a Photographer badge.`,
+      guest
+        ? `${m.hostName} invited you to ${what} on ${APP}: everyone's photos of the day, in one shared album.`
+        : `${m.hostName} has made you a designated photographer for ${what}.`,
+      guest ? `Take photos in the app and see everyone else's.` : `You can upload your full shoot, and your photos skip review and go live instantly, with a Photographer badge.`,
       ``,
       `1. Get the ${APP} app.`,
-      `2. Sign in with this email address: ${m.to}`,
-      `3. The invite is waiting on your home screen: tap Accept.`,
+      `2. Sign in with this email address (or add it to your profile): ${m.to}`,
+      `3. The invite is waiting in the app: tap Accept.`,
       ``,
       `Or open this link on your phone: ${link}`,
       `Or tap Join an event and enter the code: ${code}`,
-      `Either way, you come in as the photographer.`,
+      guest ? `` : `Either way, you come in as the photographer.`,
       ``,
       `${APP} · Every photo, everyone's.`,
     ].join('\n');
@@ -201,6 +207,25 @@ ${
     return this.send(m.to, subject, lines.join('\n'), html, 'password reset');
   }
 
+  /** The code that confirms an email added to a profile. False when it couldn't be sent. */
+  async emailCode(m: { to: string; name: string; code: string }): Promise<boolean> {
+    if (!this.enabled) {
+      if (this.env.NODE_ENV !== 'production') this.log.warn(`Email is off. Code for ${m.to}: ${m.code}`);
+      return false;
+    }
+    const first = m.name.split(' ')[0] || m.name;
+    const sans = "'DM Sans', -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+    const text = [`Hi ${first},`, ``, `Your ${APP} code to confirm this email is: ${m.code}`, ``, `It works for 15 minutes. If you didn't ask for it, ignore this email.`].join('\n');
+    const html = `<!doctype html><html><body style="margin:0;padding:28px 12px;background:#F3F2EC;font:400 15px/23px ${sans};color:#273C32">
+<div style="max-width:480px;margin:0 auto;background:#FAF9F5;border:1px solid #E3E4D8;border-radius:20px;padding:28px">
+<p style="margin:0 0 12px">Hi ${esc(first)},</p>
+<p style="margin:0 0 16px">Your ${APP} code to confirm this email:</p>
+<div style="font:500 32px/40px 'DM Mono', Menlo, Consolas, monospace;letter-spacing:6px;text-align:center;background:#FFFEFA;border:1px solid #E3E4D8;border-radius:14px;padding:14px">${esc(m.code)}</div>
+<p style="margin:16px 0 0;color:#6E6A5C">It works for 15 minutes. Once it's confirmed, hosts who invite this email find you in ${APP}. If you didn't ask for it, ignore this email.</p>
+</div></body></html>`;
+    return this.send(m.to, `${m.code} is your ${APP} code`, text, html, 'email code');
+  }
+
   private async send(to: string, subject: string, text: string, html: string | undefined, what: string): Promise<boolean> {
     try {
       const res = await fetch('https://api.resend.com/emails', {
@@ -236,6 +261,7 @@ ${
 
   /** The app's own look: ivory paper, deep green ink, a serif for the name. Tables, for every mail app. */
   private inviteHtml(m: PhotographerInviteMail, first: string, code: string, link: string) {
+    const guest = m.role === 'member';
     const ink = '#273C32';
     const muted = '#6E6A5C';
     const serif = "'DM Serif Display', Georgia, 'Times New Roman', serif";
@@ -249,9 +275,9 @@ ${
   <div style="font:400 22px/26px ${serif};color:${ink}">${APP}</div>
 </td></tr>
 <tr><td style="padding:12px 28px 0">
-  <div style="font:600 11px/16px ${sans};letter-spacing:1.6px;text-transform:uppercase;color:#385447">Designated photographer</div>
-  <div style="font:400 30px/36px ${serif};color:${ink};margin-top:6px">${esc(first)}, you're <i style="color:#6F7F5E">shooting.</i></div>
-  <p style="font:400 15px/23px ${sans};color:${muted};margin:12px 0 0">${esc(m.hostName)} has made you a designated photographer for ${m.eventKind ? `${esc(m.eventKind)} ` : ''}<b style="color:${ink}">${esc(m.eventName)}</b>${m.dateLabel ? `, ${esc(m.dateLabel)}` : ''}. You can upload your full shoot, and your photos skip review and go live instantly with a Photographer badge.</p>
+  <div style="font:600 11px/16px ${sans};letter-spacing:1.6px;text-transform:uppercase;color:#385447">${guest ? "You're invited" : 'Designated photographer'}</div>
+  <div style="font:400 30px/36px ${serif};color:${ink};margin-top:6px">${esc(first)}, you're <i style="color:#6F7F5E">${guest ? 'invited.' : 'shooting.'}</i></div>
+  <p style="font:400 15px/23px ${sans};color:${muted};margin:12px 0 0">${esc(m.hostName)} ${guest ? 'invited you to' : 'has made you a designated photographer for'} ${m.eventKind ? `${esc(m.eventKind)} ` : ''}<b style="color:${ink}">${esc(m.eventName)}</b>${m.dateLabel ? `, ${esc(m.dateLabel)}` : ''}. ${guest ? 'Take photos in the app and see everyone else’s, all in one shared album.' : 'You can upload your full shoot, and your photos skip review and go live instantly with a Photographer badge.'}</p>
 </td></tr>
 <tr><td style="padding:22px 28px 0" align="center">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#FFFEFA;border:1px solid #E3E4D8;border-radius:16px"><tr><td align="center" style="padding:18px">
@@ -261,14 +287,14 @@ ${
 </td></tr>
 <tr><td style="padding:20px 28px 0"><table role="presentation" cellspacing="0" cellpadding="0">
   ${step(1, `Get the <b>${APP}</b> app.`)}
-  ${step(2, `Sign in with this email: <b>${esc(m.to)}</b>`)}
-  ${step(3, `The invite is waiting on your home screen: tap <b>Accept</b>. Or tap <b>Join an event</b> and enter the code above.`)}
+  ${step(2, `Sign in with this email, or add it to your profile: <b>${esc(m.to)}</b>`)}
+  ${step(3, `The invite is waiting in the app: tap <b>Accept</b>. Or tap <b>Join an event</b> and enter the code above.`)}
 </table></td></tr>
 <tr><td style="padding:22px 28px 0" align="center">
   <a href="${esc(link)}" style="display:inline-block;background:#385447;color:#FFFEFA;text-decoration:none;font:600 15px/48px ${sans};padding:0 26px;border-radius:14px">Open in ${APP}</a>
 </td></tr>
 <tr><td style="padding:22px 28px 26px">
-  <p style="font:400 13px/20px ${sans};color:${muted};margin:0">You'll come in as the photographer automatically when you join with ${esc(m.to)}. Not expecting this? You can ignore this email.</p>
+  <p style="font:400 13px/20px ${sans};color:${muted};margin:0">${guest ? `The invite finds you when your ${APP} account uses ${esc(m.to)}.` : `You'll come in as the photographer automatically when you join with ${esc(m.to)}.`} Not expecting this? You can ignore this email.</p>
 </td></tr>
 </table>
 <div style="font:400 12px/18px ${sans};color:#9A9888;margin-top:14px">${APP} · Every photo, everyone's.</div>

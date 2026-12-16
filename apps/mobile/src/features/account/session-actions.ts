@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert } from 'react-native';
 
+import { unregisterPush } from '@/features/notifications/push';
 import { discardUserItems } from '@/features/uploads/queue';
 import { api } from '@/services/api/client';
 import { setSession } from '@/services/api/session';
@@ -9,6 +10,7 @@ import { setGuestView, setShellTab } from '@/store/shell';
 
 /** Out of the account on this phone. SessionWatch clears the data; the signed-in screens drop away. */
 export async function signOut() {
+  await unregisterPush();
   setCurrentEvent(null);
   setGuestView(false);
   setShellTab('join');

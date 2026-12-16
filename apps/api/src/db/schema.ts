@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type CustomLimits, type EventTheme, type FrameTemplate, type SavedColors } from '@eventshare/shared';
+import { ARCHIVE_SCOPES, EVENT_TYPES, MEDIA_KINDS, NAME_JOINERS, PHOTO_FILTERS, PLAN_IDS, REMOVAL_REASONS, REPORT_REASONS, REVEAL_MODES, type CustomLimits, type EventTheme, type FrameTemplate, type NotificationAction, type SavedColors } from '@eventshare/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -54,6 +54,13 @@ export const users = pgTable('users', {
    * or match accounts. Sign-in only ever uses `email` above.
    */
   contactEmail: text('contact_email'),
+  /** They typed back the code we emailed to contactEmail: only then do invites to it find them. */
+  contactEmailVerifiedAt: timestamp('contact_email_verified_at', { withTimezone: true }),
+  /** An email being added: the code we sent to it (hashed), until it's typed back or runs out. */
+  pendingEmail: text('pending_email'),
+  pendingEmailCodeHash: text('pending_email_code_hash'),
+  pendingEmailSentAt: timestamp('pending_email_sent_at', { withTimezone: true }),
+  pendingEmailAttempts: integer('pending_email_attempts').notNull().default(0),
   /** argon2id hash. Null for accounts that sign in elsewhere (dev users). */
   passwordHash: text('password_hash'),
   /** Login tokens issued before this moment are refused (set when the password is reset). */
@@ -193,6 +200,8 @@ export const photographerInvites = pgTable(
     name: text('name').notNull(),
     /** Stored lowercased, like users.email. */
     email: text('email').notNull(),
+    /** 'photographer' (holds a photographer slot) or 'member' (a guest invite). */
+    role: text('role').$type<'photographer' | 'member'>().notNull().default('photographer'),
     invitedBy: uuid('invited_by')
       .notNull()
       .references(() => users.id),
@@ -482,3 +491,38 @@ export const passwordResets = pgTable(
   },
   (t) => [index('password_resets_user_idx').on(t.userId)],
 );
+
+/**
+ * The in-app notifications list (and what push sends). Words are written here, on the server, so
+ * they can change without an app update. `dedupeKey` keeps one of each per person
+ * (e.g. "starts_today:<event>"), so reminders and repeats never double up.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    eventId: uuid('event_id').references(() => events.id),
+    action: jsonb('action').$type<NotificationAction>().notNull(),
+    dedupeKey: text('dedupe_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('notifications_user_dedupe_uidx').on(t.userId, t.dedupeKey), index('notifications_user_created_idx').on(t.userId, t.createdAt)],
+);
+
+/** Phones to push to: one row per device token, moved to whoever signed in on it last. */
+export const pushTokens = pgTable('push_tokens', {
+  token: text('token').primaryKey(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  platform: text('platform').notNull(),
+  sandbox: boolean('sandbox').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
