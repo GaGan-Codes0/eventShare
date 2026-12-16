@@ -27,6 +27,7 @@ import { isRetryable } from '@/services/api/client';
 import { keys } from '@/services/api/hooks';
 import { restoreOffline } from '@/services/api/offline';
 import { getSessionUser, loadSession, subscribeSession } from '@/services/api/session';
+import { loadRecentEvents } from '@/store/recent-events';
 import { loadCurrentEvent } from '@/store/current-event';
 import { loadPreferences } from '@/store/preferences';
 import { defaultTheme, ThemeProvider, useTheme } from '@/theme';
@@ -100,7 +101,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     // allSettled: one store that can't be read must never keep the app on its splash screen.
-    void Promise.allSettled([loadSession().then(() => restoreOffline(queryClient)), loadCurrentEvent(), loadPreferences()]).then(() => {
+    void Promise.allSettled([loadSession().then(() => restoreOffline(queryClient)), loadCurrentEvent(), loadRecentEvents(), loadPreferences()]).then(() => {
       setStateLoaded(true);
       void initUploadQueue();
     });

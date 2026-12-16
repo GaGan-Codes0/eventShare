@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 import { openEvent } from '@/features/events/open-event';
 import { api } from '@/services/api/client';
 import { setCurrentEvent } from '@/store/current-event';
+import { markEventOpened } from '@/store/recent-events';
 import { setGuestView } from '@/store/shell';
 
 /** While the app is open, a notification still shows as a banner (and lands in the list). */
@@ -56,6 +57,7 @@ export function followAction(action: NotificationAction | undefined) {
     case 'people':
       setGuestView(false);
       setCurrentEvent(action.eventId);
+      markEventOpened(action.eventId);
       router.navigate('/(tabs)/people');
       return;
     case 'invites':

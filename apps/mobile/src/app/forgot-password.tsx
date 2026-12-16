@@ -99,7 +99,7 @@ export default function ForgotPassword() {
           <Text color="muted">
             {step === 'email'
               ? `We’ll email you a ${RESET_CODE_LENGTH}-digit code.`
-              : `If ${email} has a Klickers password, a ${RESET_CODE_LENGTH}-digit code is on its way. It works for 15 minutes.`}
+              : `If ${email} belongs to a Klickers account, a ${RESET_CODE_LENGTH}-digit code is on its way. It works for 15 minutes.`}
           </Text>
         </View>
 

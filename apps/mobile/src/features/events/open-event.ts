@@ -2,6 +2,7 @@ import type { EventRole } from '@eventshare/shared';
 import { router } from 'expo-router';
 
 import { setCurrentEvent } from '@/store/current-event';
+import { markEventOpened } from '@/store/recent-events';
 import { setGuestView } from '@/store/shell';
 
 /** Where an event opens: the host runs it from Overview, everyone else lands on its Home. */
@@ -13,6 +14,7 @@ export function eventHome(role: EventRole) {
 export function openEvent(id: string, role: EventRole) {
   setGuestView(false);
   setCurrentEvent(id);
+  markEventOpened(id);
   router.navigate(eventHome(role));
 }
 

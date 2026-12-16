@@ -34,11 +34,12 @@ export function EventBadge({ event, size }: { event: BadgeEvent; size: number })
  * One event on "Your events": its cover, status, type, name in the event's own font, and
  * what's in it. Drawn in whatever theme it sits under, including the host's poster frame.
  */
-export function EventCard({ event, onPress }: { event: EventSummary; onPress: () => void }) {
+/** `live` forces the Live now pill (Join lists events whose camera is open, guests or not yet). */
+export function EventCard({ event, onPress, live: forceLive }: { event: EventSummary; onPress: () => void; live?: boolean }) {
   const { colors, frame } = useTheme();
   const styles = useStyles();
   const closed = shootingPhase('host', event) === 'closed';
-  const live = event.memberCount > 1 && !closed;
+  const live = forceLive ?? (event.memberCount > 1 && !closed);
   const meta = [
     shortDates(event),
     plural(event.photoCount, 'photo'),

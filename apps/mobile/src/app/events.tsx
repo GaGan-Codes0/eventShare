@@ -1,4 +1,4 @@
-import type { EventSummary } from '@eventshare/shared';
+import { shootingPhase, type EventSummary } from '@eventshare/shared';
 import { router } from 'expo-router';
 import { ArrowRight, Bell, CalendarDays, CloudOff, Download, Palette, Plus, QrCode, ScanLine, type LucideIcon } from 'lucide-react-native';
 import { useMemo } from 'react';
@@ -17,6 +17,7 @@ import { BigActionCard, JoinCards } from '@/features/home/join-cards';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { EmailNudge } from '@/features/home/email-nudge';
 import { useEvents, useEventsReady, useMe, useNotifications } from '@/services/api/hooks';
+import { useOpenedAt } from '@/store/recent-events';
 import { setShellTab, useShellTab, type ShellTab } from '@/store/shell';
 import { makeStyles, themeFor, ThemeProvider, useTheme } from '@/theme';
 
@@ -36,6 +37,21 @@ export default function Home() {
   const attending = list.filter((e) => e.role !== 'host');
   const hosting = list.filter((e) => e.role === 'host');
   const open = (e: EventSummary) => openEvent(e.id, e.role);
+  // Join: every event whose camera is open now (as a guest sees it), then the rest you've joined,
+  // the one you opened last first (never-opened ones after, in date order).
+  const openedAt = useOpenedAt();
+  const liveNow = useMemo(() => list.filter((e) => shootingPhase('member', e) === 'open'), [list]);
+  const recent = useMemo(
+    () =>
+      attending
+        .filter((e) => !liveNow.includes(e))
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => (openedAt[b.e.id] ?? 0) - (openedAt[a.e.id] ?? 0) || a.i - b.i)
+        .map(({ e }) => e),
+    [attending, liveNow, openedAt],
+  );
+  const recentShown = recent.slice(0, RECENT_ON_JOIN);
+  const moreElsewhere = list.length > liveNow.length + recentShown.length;
 
   return (
     <View style={styles.screen}>
@@ -83,11 +99,36 @@ export default function Home() {
               </Text>
               <ArrowRight size={14} color={styles.hostLinkStrong.color} />
             </Pressable>
-            {attending[0] && (
-              <View style={styles.group}>
-                <Text variant="eyebrow">Pick up where you left off</Text>
-                <EventRow event={attending[0]} onPress={() => open(attending[0]!)} />
+            {liveNow.length > 0 && (
+              <View style={[styles.group, styles.hostCards]}>
+                <View style={styles.liveHead}>
+                  <View style={styles.liveDot} />
+                  <Text variant="eyebrow">Live now</Text>
+                </View>
+                {liveNow.map((e) => (
+                  <ThemeProvider key={e.id} theme={themeFor(e.theme)}>
+                    <EventCard event={e} live onPress={() => open(e)} />
+                  </ThemeProvider>
+                ))}
               </View>
+            )}
+            {recentShown.length > 0 && (
+              <View style={styles.group}>
+                <Text variant="eyebrow">Recently opened</Text>
+                <View style={styles.list}>
+                  {recentShown.map((e) => (
+                    <EventRow key={e.id} event={e} onPress={() => open(e)} />
+                  ))}
+                </View>
+              </View>
+            )}
+            {moreElsewhere && (
+              <Pressable accessibilityRole="button" onPress={() => setShellTab('events')} style={styles.hostLink}>
+                <Text variant="caption" style={styles.hostLinkStrong}>
+                  See all my events
+                </Text>
+                <ArrowRight size={14} color={styles.hostLinkStrong.color} />
+              </Pressable>
             )}
           </>
         )}
@@ -149,6 +190,9 @@ export default function Home() {
     </View>
   );
 }
+
+/** How many joined events Join lists under Recently opened; My events has them all. */
+const RECENT_ON_JOIN = 4;
 
 /** Each tab's heading: eyebrow, a serif line with its italic ending, and a sentence. */
 function Intro({ eyebrow, lead, emphasis, line }: { eyebrow: string; lead: string; emphasis: string; line: string }) {
@@ -264,6 +308,8 @@ const useStyles = makeStyles(({ colors, fonts }) => ({
   introLine: { fontSize: 13.5, lineHeight: 19 },
   group: { gap: 10, marginTop: 6 },
   hostCards: { gap: 12 },
+  liveHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.primary },
   list: { gap: space.sm },
   spacer: { height: 6 },
   flex: { flex: 1, gap: 1 },
