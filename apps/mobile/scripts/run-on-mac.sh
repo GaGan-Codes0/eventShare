@@ -19,9 +19,13 @@ if [ ! -d ios ]; then npx expo prebuild --platform ios; fi
 (cd ios && pod install >/dev/null)
 
 echo "Building $CONFIG for this Mac…"
+# Signing with the App Store Connect key in .secrets/, when it's there (no Xcode account needed).
+K="$(cd "$(dirname "$0")/../../.." && pwd)/.secrets/AuthKey_88WFNJ7GWB.p8"
+if [[ -f "$K" ]]; then ASC_KEY="$K"; ASC_KEY_ID=88WFNJ7GWB; ASC_ISSUER=4483b216-1ac1-4094-bc7f-187db5b6deb5; fi
 (cd ios && xcodebuild -workspace Klickers.xcworkspace -scheme Klickers -configuration "$CONFIG" \
   -destination "platform=macOS,arch=arm64,id=$MAC_ID" \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  ${ASC_KEY:+-authenticationKeyPath "$ASC_KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER"} \
   -derivedDataPath "$OUT/dd" build >"$OUT.log" 2>&1) || {
   grep -E "error:" "$OUT.log" | head -20
   echo "Build failed; full log: $OUT.log"
